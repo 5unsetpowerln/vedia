@@ -133,9 +133,10 @@ class Project:
         return subprocess.run([sys.executable, str(self.root / "vedia/hook.py"), event],
                               input=json.dumps(payload), capture_output=True, text=True)
 
-    def tool(self, name="Bash", **tool_input):
+    def tool(self, name="Bash", agent_id=None, **tool_input):
         """Run the PreToolUse hook. Returns the reason when it refuses, or None."""
-        result = self.hook("pre-tool", {"tool_name": name, "tool_input": tool_input or {"command": "ls"}})
+        payload = {"tool_name": name, "tool_input": tool_input or {"command": "ls"}, **({"agent_id": agent_id} if agent_id else {})}
+        result = self.hook("pre-tool", payload)
         assert result.returncode == 0, result.stderr
         return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if result.stdout.strip() else None
 
@@ -470,6 +471,60 @@ class CommitTest(unittest.TestCase):
         (self.repo / "CLAUDE.md").unlink()
         project.git("config", "--unset", "core.hooks" + "Path", cwd=self.repo)
         self.assertIn("the git hooks of the product product are off", project.vedia("check").stderr)
+
+
+class SubagentTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+        self.repo = self.project.product()
+        self.project.start(request="build it")
+
+    def agent(self, agent_id="a1", agent_type="general-purpose"):
+        result = self.project.hook("subagent-start", {"agent_id": agent_id, "agent_type": agent_type})
+        return json.loads(result.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_a_subagent_is_told_what_it_may_not_do_and_how_to_report(self):
+        brief = self.agent()
+        self.assertIn("outside the product directories (product)", brief)
+        self.assertIn("separate what you observed yourself", brief)
+
+    def test_a_subagent_works_only_while_the_task_that_started_it_is_open(self):
+        project = self.project
+        project.start()
+        self.agent()
+        self.assertIsNone(project.tool(agent_id="a1"))
+        project.end()
+        self.assertIn("has ended", project.tool(agent_id="a1"))
+        self.assertIn("no record of this subagent", project.tool(agent_id="a2"))
+
+    def test_a_subagent_writes_no_records_commits_nothing_and_writes_only_in_products(self):
+        project = self.project
+        self.agent()
+        self.assertIn("only status and check", project.tool(agent_id="a1", command="python3 vedia/vedia.py end --result r"))
+        self.assertIsNone(project.tool(agent_id="a1", command="python3 vedia/vedia.py status"))
+        self.assertIn("cannot change git's index", project.tool(agent_id="a1", command="git -C product commit -m x"))
+        self.assertIsNone(project.tool(agent_id="a1", command="git -C product log"))
+        self.assertIn("writes only inside the product", project.tool("Write", agent_id="a1", file_path=str(project.root / "vedia/x.py")))
+        self.assertIsNone(project.tool("Write", agent_id="a1", file_path=str(self.repo / "app.py")))
+
+    def test_a_subagents_work_is_not_counted_and_is_journaled_with_the_task_that_started_it(self):
+        project = self.project
+        self.agent()
+        project.start()
+        for _ in range(5):
+            self.assertIsNone(project.tool(agent_id="a1"))
+        self.assertIsNone(project.tool())
+        project.observe("Bash", agent_id="a1", command="ls")
+        record = json.loads(next((project.root / ".vedia/journal").glob("*.jsonl")).read_text().splitlines()[-1])
+        self.assertEqual(record["task"], "T-0001")
+
+    def test_the_end_of_a_task_names_the_subagents_it_used(self):
+        project = self.project
+        project.start()
+        self.agent("a1", "Explore")
+        self.agent("a2", "Explore")
+        project.end()
+        self.assertIn("- subagents: Explore x2", project.record())
 
 
 class SharedKnowledgeTest(unittest.TestCase):

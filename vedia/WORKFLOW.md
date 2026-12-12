@@ -88,6 +88,28 @@ rules, so the AI asks the user before writing one.
 Write about the content, without the IDs of claims, tasks and evidence. IDs are used only in the
 records and in the commits of `knowledges/`.
 
+## Subagents
+
+Subagents do part of the work of the AI's tasks. Only the AI writes the records, updates the
+understanding, and commits. What a subagent reports is someone else's information (like `ref`), and the
+AI does not take it as its own understanding.
+
+- **What can be handed over:** while the task that starts them is open, investigation (reading files,
+  running commands, looking up specifications), implementation inside the products, and running tests.
+  Independent work may be handed to several at once
+- **What cannot:** writing the records (any command of `vedia.py` but `status` and `check`), writing
+  files outside the products, and changing git's index, refs or remotes
+- **How to ask:** pass what to look into, not the AI's hypothesis. A subagent given a hypothesis leans
+  toward a report that supports it. Ask it to separate observation from inference, with paths, lines,
+  commands and output (this is also told at its start)
+- **Using the report:** a report can feed the next hypothesis, and can go into the world model as a
+  hypothesis with `evidence: none (a subagent's report)`. To make it confirmed or refuted, the AI opens
+  at least one piece of the evidence itself
+- **Diffs:** code a subagent wrote is also committed by the AI after checking the diff with `review`
+- **Waiting:** while a subagent runs, the turn may end with the task open; its completion notice resumes
+  the work. Once the task that started a subagent ends, the subagent's further calls are refused, so
+  when its result is needed, wait for it before ending the task
+
 ## Records
 
 | Record | Where | What it is for |
@@ -281,7 +303,12 @@ put in their trees.
     `shared/` is refused with what may go there, and so is committing a change to it
 15. **Shared knowledge keeps its form:** `shared/` may hold only `vedia.json`, world-model documents
     and reproductions, and a task cited by a shared claim names its project
-16. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
+16. **Subagents neither record nor commit:** a subagent's calls are told apart by `agent_id` in the
+    hook input, and the innermost task at its start is recorded. Calls with no record of a start, calls
+    after that task ended, commands of `vedia.py` but `status` and `check`, writes outside the products,
+    and git operations that change the index, refs or remotes are refused. A subagent's calls are not
+    counted as the task's actions, and the end of a task names the subagents it used
+17. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
    `Task: T-XXXX` or `Task: none (reason)`. Operations that get around git hooks are refused
 
 The entry of the hooks is `vedia/hook.py`, which calls `vedia/vedia.py`. When `vedia.py` is broken and

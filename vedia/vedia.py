@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -33,6 +34,7 @@ JOURNAL = STATE_DIR / "journal"
 STATE = STATE_DIR / "state.json"
 STATE_LOCK = STATE_DIR / "state.lock"
 REVIEWS = STATE_DIR / "reviews"
+AGENTS = STATE_DIR / "agents"
 # vedia's own settings live in vedia.json, the project's in knowledges/vedia.json
 BASE_CONFIG = ROOT / "vedia.json"
 CONFIG = KNOWLEDGES / "vedia.json"
@@ -85,6 +87,14 @@ GIT_BYPASS = re.compile(r"\bgit\b[^\n;&|]*(?:--no-verify|core\.hooksPath|\bcommi
 
 # The commands that write or read the records run outside tasks too
 FREE_COMMANDS = {"start", "end", "wait", "share", "status", "check", "init"}
+# Subagents write no records, so they may only run the commands that read them
+AGENT_COMMANDS = {"status", "check"}
+# git subcommands that change the index, refs or remotes, which subagents may not run
+GIT_WRITE = re.compile(
+    r"\bgit\b(?:\s+(?:-[Cc]|--git-dir|--work-tree|--namespace)\s+\S+|\s+-\S+)*\s+"
+    r"(?:add|am|apply|branch|checkout|cherry-pick|commit|commit-tree|filter-branch|merge|mv|notes|pull|push|rebase|"
+    r"replace|reset|restore|revert|rm|stash|switch|tag|update-index|update-ref|worktree)\b"
+)
 VEDIA_CALL = re.compile(r"(?<![\w-])vedia\.py\b")
 WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
 READ_TOOLS = {"Read", "Grep", "Glob"}
@@ -734,6 +744,10 @@ def cmd_end(args):
     commit = load_state()["commits"].get(task_id)
     if commit:
         fields["commit"] = commit
+    agents = agent_summary(task_id)
+    if agents:
+        # The result may hold what subagents reported, and the record shows it
+        fields["subagents"] = agents
     if "." not in task_id:
         uncommitted = uncommitted_changes()
         if uncommitted and not args.no_commit:
@@ -763,6 +777,20 @@ def uncommitted_changes():
     """Changes left uncommitted in vedia itself and in the products."""
     repos = [("", ROOT)] + [(f"{name}/", ROOT / name) for name in load_config()["product_dirs"]]
     return [f"{label}{line[3:]}" for label, repo in repos for line in git("status", "--porcelain", repo=repo).stdout.splitlines()]
+
+
+def agent_record(agent_id):
+    path = AGENTS / f"{agent_id}.json"
+    return json.loads(path.read_text()) if re.fullmatch(r"[\w-]+", agent_id) and path.exists() else None
+
+
+def agent_summary(task_id):
+    types = Counter(
+        record["agent_type"] or "unknown"
+        for record in (json.loads(path.read_text()) for path in sorted(AGENTS.glob("*.json")))
+        if record["task"] and (record["task"] == task_id or record["task"].startswith(task_id + "."))
+    )
+    return ", ".join(f"{name} x{count}" for name, count in sorted(types.items()))
 
 
 def commit_message(title, request, result, task_ref):
@@ -967,6 +995,20 @@ def vedia_command(command):
     return None
 
 
+def agent_denial(tool, command, targets):
+    """Why a subagent may not do this, or None."""
+    if VEDIA_CALL.search(command) and vedia_command(command) not in AGENT_COMMANDS:
+        return (f"A subagent may run only status and check of {CLI}. Only the AI that started it writes the records and checks "
+                "diffs. Report what you found so far")
+    if GIT_WRITE.search(command):
+        return "A subagent cannot change git's index, refs or remotes; only the AI that started it commits. Reading (status, diff, log, show) works"
+    products = [ROOT / name for name in load_config()["product_dirs"]]
+    if tool in WRITE_TOOLS and not any(within(target, products) for target in targets):
+        return (f"A subagent writes only inside the product directories ({', '.join(str(path) for path in products) or 'none'}). "
+                "The AI that started it writes everything else")
+    return None
+
+
 def deny(reason):
     print(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
@@ -981,9 +1023,12 @@ def cmd_pre_tool(_args=None):
     tool, tool_input = payload["tool_name"], payload["tool_input"]
     command = tool_input.get("command", "") if tool == "Bash" else ""
     targets = [resolve(tool_input[key]) for key in ("file_path", "notebook_path", "path") if tool_input.get(key)]
+    agent_id = payload.get("agent_id")
     if GIT_BYPASS.search(command):
         return deny("Getting around git hooks is not allowed. Fix what the hook reports")
-    if vedia_command(command) in FREE_COMMANDS:
+    if agent_id and (reason := agent_denial(tool, command, targets)):
+        return deny(reason)
+    if vedia_command(command) in (AGENT_COMMANDS if agent_id else FREE_COMMANDS):
         return 0
     if tool in WRITE_TOOLS and any(within(target, [TASKS]) for target in targets):
         return deny(f"Task records are not edited directly. Write them with {CLI} start / wait / end")
@@ -998,6 +1043,14 @@ def cmd_pre_tool(_args=None):
     _, _, stack, errors = tasks()
     if errors:
         return deny("The task records break the rules. Fix them before working:\n" + "\n".join(errors))
+    if agent_id:
+        # A subagent's work is part of the work of the task that started it, and is not counted as its actions
+        record = agent_record(agent_id)
+        if record is None:
+            return deny(f"There is no record of this subagent's start. Set up the SubagentStart hook ({CLI} init)")
+        if record["task"] not in stack:
+            return deny(f"The task that started this subagent ({record['task'] or 'none'}) has ended. Stop, and report what you observed so far")
+        return 0
     if not stack:
         return deny("No task is open, so this was refused. All work happens inside a task. Start one first:\n"
                     f"{START_USAGE}\nThe world model in knowledges/ can be read before starting, to choose the premise. How to work is in vedia/WORKFLOW.md")
@@ -1010,6 +1063,26 @@ def cmd_pre_tool(_args=None):
     if count > limit:
         return deny(f"Task {current} has reached {limit} actions. Compare the result with the prediction, update the understanding, and end it:\n"
                     f"{END_USAGE}\nor start the next hypothesis as a subtask:\n{START_USAGE}")
+    return 0
+
+
+def cmd_subagent_start(_args=None):
+    payload = json.load(sys.stdin)
+    _, _, stack, _ = tasks()
+    AGENTS.mkdir(parents=True, exist_ok=True)
+    record = {"task": stack[-1] if stack else None, "agent_type": payload.get("agent_type", ""), "started": now()}
+    (AGENTS / f"{payload['agent_id']}.json").write_text(json.dumps(record, ensure_ascii=False))
+    products = ", ".join(load_config()["product_dirs"]) or "none"
+    # The AI's hypothesis is not passed on, so the subagent does not lean toward confirming it
+    brief = (
+        "You are a subagent started by the AI, doing part of the work of one of its tasks. "
+        f"These are refused: commands of {CLI} other than status and check, writing files outside the product directories ({products}), "
+        "and changing git's index, refs or remotes. "
+        "Once the task that started you ends, everything is refused; then report what you have so far. "
+        "In the report, separate what you observed yourself (the paths and lines you read, the commands you ran and their output) "
+        "from what you infer. The AI does not take the report as true, and checks its evidence itself."
+    )
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart", "additionalContext": brief}}, ensure_ascii=False))
     return 0
 
 
@@ -1080,11 +1153,16 @@ def truncate(value, limit=4000):
 
 def cmd_journal(_args=None):
     payload = json.load(sys.stdin)
-    _, _, stack, _ = tasks()
+    agent_id = payload.get("agent_id")
+    if agent_id:
+        task = (agent_record(agent_id) or {}).get("task")
+    else:
+        _, _, stack, _ = tasks()
+        task = stack[-1] if stack else None
     JOURNAL.mkdir(parents=True, exist_ok=True)
     record = {
         "time": now(),
-        "task": stack[-1] if stack else None,
+        "task": task,
         "agent_id": payload.get("agent_id"),
         "agent_type": payload.get("agent_type"),
         "event": payload["hook_event_name"],
@@ -1181,6 +1259,7 @@ def main():
     commit_msg.set_defaults(handler=cmd_commit_msg)
     for name, handler in [("status", cmd_status), ("check", cmd_check), ("init", cmd_init),
                           ("session-start", cmd_session_start), ("prompt", cmd_prompt), ("pre-tool", cmd_pre_tool),
+                          ("subagent-start", cmd_subagent_start),
                           ("journal", cmd_journal), ("stop", cmd_stop),
                           ("commit-pre-commit", cmd_commit_pre_commit), ("commit-prepare-msg", cmd_commit_prepare_msg),
                           ("commit-post-commit", cmd_commit_post_commit)]:
