@@ -26,6 +26,9 @@ implementation.
   Subtasks run one at a time, so when the next starts, the previous one's update is always in place
 - **Update the understanding in every task:** not all at once at the end. One task's update is the next
   task's premise
+- **Find the harm before the fix:** before proposing a change, name the harm observed without it. When
+  none was observed, say so and leave things as they are. An unchecked assumption taken as the goal
+  (e.g. "shorter is better") only collects reasons for itself
 
 ## Language
 
