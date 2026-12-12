@@ -34,6 +34,8 @@ implementation.
   Either way, say what was weighed
 - **Propose freely, assert only with evidence:** a proposal needs no evidence, but is presented as a
   hypothesis. Call something good, true or decided only when there is enough evidence for it
+- **Make the whole simple, not the change small:** when a small change leaves duplication or a special
+  case that a larger one would remove, make the larger one
 
 ## Language
 
