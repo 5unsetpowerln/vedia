@@ -447,5 +447,8 @@ vedia's `vedia.json` holds the settings shared by all projects:
 }
 ```
 
+The commands in the settings run at the root of the clone, and relative paths in them are relative
+to it, whether vedia is run from the root, from a git hook of `knowledges/`, or from elsewhere.
+
 For a new project, clone vedia and run `python3 vedia/vedia.py init`. It creates `knowledges/` as a
 git repository with templates when there is none, and turns the git hooks on.
