@@ -760,6 +760,18 @@ class WorldModelTest(unittest.TestCase):
         project.vedia("trial", "R-0001")
         self.assertIn("did not reproduce", self.errors())
 
+    def test_commands_in_the_settings_run_at_the_root_wherever_vedia_is_called_from(self):
+        project = self.project
+        project.write("version.txt", "tool-1\n")
+        project.config({**CONFIG, "versions": {"tool": "cat version.txt"}})
+        project.reproduction()
+        project.vedia("trial", "R-0001")
+        project.claims("- W-001 (confirmed): ok is printed\n  - evidence: rep:R-0001\n  - scope: tool-1\n")
+        self.assertEqual(self.errors(), "")
+        # The git hook of knowledges/ runs vedia from inside knowledges/
+        project.git("add", "-A", cwd=project.knowledges)
+        project.git("commit", "-q", "-m", "note\n\nTask: none (a test)", cwd=project.knowledges)
+
     def test_source_evidence_holds_until_the_cited_file_changes(self):
         project = self.project
         source = project.source({"v1": {"a.c": "int load_module(void);\n"}, "v2": {"b.c": "x\n"}, "v3": {"a.c": "int other(void);\n"}})
