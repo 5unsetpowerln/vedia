@@ -18,9 +18,12 @@ session and after every compaction belongs in files imported by CLAUDE.md, not i
 - W-002 (hypothesis): A marker written in the project's CLAUDE.md, and a marker at the end of a 30,000-character file the CLAUDE.md imports with @, both reached a claude -p model. With a 100,000-character file the model did not report the marker (truncation or a miss by the model, not told apart). In a session of automatic-aidev, WORKFLOW.md (28,152 bytes), imported by CLAUDE.md, was in the context in full after a compaction. The documentation says the project-root CLAUDE.md is read again from disk and put back after a compaction (as reported by a subagent)
   - evidence: task:vedia/T-0001.1 (carried over from what the aidev project automatic-aidev observed in its experiment E-0118, before vedia existed)
   - scope: claude-code 2.1.346 / Linux / --model haiku / one run each. In a working directory under /tmp, the project's CLAUDE.md itself was not loaded; under /mnt/data it was
-- W-003 (hypothesis): Claude Code keeps one JSON Lines transcript per session under ~/.claude/projects/<the working directory with / as ->/. It held the user's messages, the model's replies and the tool calls with their results, with the original wording and timestamps. A message sent while the model was working is not a user row but an attachment of type queued_command. Thinking blocks of the conversation were there but empty. Many rows also carry fields about the account, so a whole transcript is not fit to be copied elsewhere. Of 219 transcripts over all projects of the host, the oldest was last changed 29 days before, which fits a deletion after 30 days, the default remembered for cleanupPeriodDays (the documentation was not opened)
-  - evidence: task:vedia/T-0006
-  - scope: claude-code 2.1.346 / Linux / one session, read while it was running / cleanupPeriodDays not set in the user's settings.json
+- W-003 (hypothesis): Claude Code keeps one JSON Lines transcript per session under ~/.claude/projects/<the working directory with / as ->/. It held the user's messages, the model's replies and the tool calls with their results, with the original wording and timestamps. A message sent while the model was working is not a user row but an attachment of type queued_command. Thinking blocks of the conversation were there but empty. Texts Claude Code put in itself were marked: isMeta on a Stop hook's feedback, isCompactSummary on the summary of a compaction, and an origin of kind task-notification on a completion notice. In two compacted sessions the rows before the compaction were still in the same file, and new rows followed them. Many rows also carry fields about the account, so a whole transcript is not fit to be copied elsewhere. Of 219 transcripts over all projects of the host, the oldest was last changed 29 days before, which fits a deletion after 30 days, the default remembered for cleanupPeriodDays (the documentation was not opened)
+  - evidence: task:vedia/T-0006, task:vedia/T-0007.1
+  - scope: claude-code 2.1.346 / Linux / one session, read while it was running, and two compacted sessions of another project, of which only the kinds of rows were read / cleanupPeriodDays not set in the user's settings.json
+- W-004 (hypothesis): The input of every hook tried (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd) has transcript_path, the session's transcript. Rows are written to it with a delay: at UserPromptSubmit of the first message the file did not exist yet, and at PostToolUse the reply before the tool call and the call itself were still missing. At Stop everything was there, including the last reply, which Stop also passes as last_assistant_message
+  - evidence: task:vedia/T-0007.1
+  - scope: claude-code 2.1.346 / Linux / claude -p --model haiku / one session with one tool call
 
 ## Implementation
 
@@ -30,4 +33,5 @@ session and after every compaction belongs in files imported by CLAUDE.md, not i
 
 - Whether imports of more than 30,000 characters are cut, and where
 - Whether files imported by CLAUDE.md are put back in full after an actual compaction, beyond the session observed
-- Whether transcripts are deleted after 30 days, and whether a compaction changes what a transcript holds
+- Whether transcripts are deleted after 30 days
+- Whether the last reply is always in the transcript at Stop, beyond the one session observed
