@@ -205,16 +205,11 @@ class TaskTest(unittest.TestCase):
         self.assertIn("none (reason)", project.end(update="none").stderr)
         self.assertIn("--update", project.end(update="nothing").stderr)
 
-    def test_a_mismatch_needs_an_update_or_a_lesson_written_during_the_task(self):
+    def test_a_mismatch_needs_an_update_or_the_mistake_that_caused_it(self):
         project = self.project
         project.start(request="make it")
         self.assertIn("Update the world model", project.end(comparison="mismatch").stderr)
-        mistake = "none (mistake: ran the wrong command)"
-        self.assertIn("tasks/lessons.md", project.end(comparison="mismatch", update=mistake).stderr)
-        time.sleep(1)
-        project.write("tasks/lessons.md", "# Lessons\n\n## Run the command the hypothesis names\n")
-        self.assertEqual(project.commit_change(".", ["tasks/lessons.md"], "docs(lessons): run the command a hypothesis names").returncode, 0)
-        self.assertEqual(project.end(comparison="mismatch", update=mistake).returncode, 0)
+        self.assertEqual(project.end(comparison="mismatch", update="none (mistake: ran the wrong command)").returncode, 0)
 
     def test_a_wait_is_recorded_on_the_innermost_task(self):
         project = self.project
@@ -265,7 +260,7 @@ class HookTest(unittest.TestCase):
 
     def test_the_knowledge_and_the_rules_can_be_read_outside_a_task(self):
         project = self.project
-        for path in ("knowledges/vedia.json", "vedia/WORKFLOW.md", "CLAUDE.md", "tasks/lessons.md", "vedia.json"):
+        for path in ("knowledges/vedia.json", "vedia/WORKFLOW.md", "CLAUDE.md", "vedia.json"):
             self.assertIsNone(project.tool("Read", file_path=str(project.root / path)), path)
         self.assertIn("No task is open", project.tool("Read", file_path=str(project.root / "README.md")))
 
@@ -610,7 +605,7 @@ class RuleTest(unittest.TestCase):
         self.assertIn("tell the user what will change and why", project.tool("Edit", file_path=rule))
         self.assertIsNone(project.tool("Edit", file_path=rule))
         project.start()
-        self.assertIsNone(project.tool("Write", file_path=str(project.root / "tasks/lessons.md")))
+        self.assertIsNone(project.tool("Write", file_path=str(project.root / "README.md")))
         project.end()
         project.end()
         project.start(request="change them again")

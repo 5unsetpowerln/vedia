@@ -32,7 +32,6 @@ UNDERSTANDING = KNOWLEDGES / "understanding.md"
 DECISIONS = KNOWLEDGES / "decisions.md"
 RECENT = KNOWLEDGES / "recent.md"
 REPRODUCTIONS = KNOWLEDGES / "reproductions"
-LESSONS = ROOT / "tasks/lessons.md"
 STATE_DIR = ROOT / ".vedia"
 JOURNAL = STATE_DIR / "journal"
 STATE = STATE_DIR / "state.json"
@@ -58,9 +57,9 @@ SHARED_CONDITION = (
 )
 # The rules are every file vedia tracks except the shared knowledge. Changing them is not forbidden;
 # the AI is reminded to ask the user before it does
-RULES = [ROOT / ".gitignore", ROOT / ".claude", ROOT / "CLAUDE.md", ROOT / "README.md", VEDIA_DIR, BASE_CONFIG, ROOT / "tasks"]
+RULES = [ROOT / ".gitignore", ROOT / ".claude", ROOT / "CLAUDE.md", ROOT / "README.md", VEDIA_DIR, BASE_CONFIG]
 RULES_NOTICE = (
-    "This changes the rules (vedia/, CLAUDE.md, README.md, .claude/, vedia.json, .gitignore, tasks/). "
+    "This changes the rules (vedia/, CLAUDE.md, README.md, .claude/, vedia.json, .gitignore). "
     "Before changing the rules, tell the user what will change and why, and get their agreement. "
     "When the user asked for it, or already agreed, run it again (inside this top-level task, it will not stop again)"
 )
@@ -110,7 +109,7 @@ GIT_WRITE = re.compile(
 VEDIA_CALL = re.compile(r"(?<![\w-])vedia\.py\b")
 WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
 READ_TOOLS = {"Read", "Grep", "Glob"}
-FREE_READ = [KNOWLEDGES, SHARED, VEDIA_DIR, ROOT / "CLAUDE.md", ROOT / "tasks", BASE_CONFIG]
+FREE_READ = [KNOWLEDGES, SHARED, VEDIA_DIR, ROOT / "CLAUDE.md", BASE_CONFIG]
 # Files and directories about the AI, which a product must not hold
 AI_ENTRIES = {"CLAUDE.md", "CLAUDE.local.md", ".claude", ".vedia", "knowledges", "vedia", "tasks", "vedia.json"}
 # Tools that hand work to others rather than observe
@@ -788,13 +787,9 @@ def cmd_end(args):
         return fail("--update takes the IDs of the claims you updated, or none (reason)")
     if update.startswith("none") and not re.match(r"none \(.+\)", update):
         return fail("Without an update, give the reason: none (reason)")
-    if args.comparison == "mismatch" and not updated:
-        if not update.startswith("none (mistake"):
-            return fail("The result does not match the prediction, but nothing was updated. Update the world model, or start a subtask that "
-                        "finds the cause. If the cause was a mistake in the work, write none (mistake: what it was) and a lesson in tasks/lessons.md")
-        started = datetime.fromisoformat(info[task_id]["start"]["time"])
-        if not LESSONS.exists() or datetime.fromtimestamp(LESSONS.stat().st_mtime).astimezone() < started:
-            return fail("To call it a mistake in the work, write a lesson in tasks/lessons.md after this task started")
+    if args.comparison == "mismatch" and not updated and not update.startswith("none (mistake"):
+        return fail("The result does not match the prediction, but nothing was updated. Update the world model, or start a subtask that "
+                    "finds the cause. If the cause was a mistake in the work, write none (mistake: what it was)")
     claims, _ = all_claims()
     for claim_id in updated:
         if claim_id not in claims:

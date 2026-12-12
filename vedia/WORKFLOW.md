@@ -89,8 +89,6 @@ them committed, add `--no-commit "reason"`; the files left and the reason are re
    task. Work nobody asked for is not started
 
 A remark about what the work deals with goes into the world model as a hypothesis until it is checked.
-A remark about how the AI works goes into `tasks/lessons.md` as a lesson. Lessons are part of the
-rules, so the AI asks the user before writing one.
 
 ### Reporting to the user
 
@@ -233,9 +231,9 @@ written only by `trial`.
 ### Changing the rules
 
 The rules are every file vedia tracks except the shared knowledge (`shared/`): `vedia/`, `CLAUDE.md`,
-`README.md`, `.claude/`, `vedia.json`, `.gitignore` and `tasks/`. Before changing the rules, the AI
-tells the user what will change and why, and gets their agreement. When the user asks for a change, the
-AI still tells them what it will change.
+`README.md`, `.claude/`, `vedia.json` and `.gitignore`. Before changing the rules, the AI tells the user
+what will change and why, and gets their agreement. When the user asks for a change, the AI still tells
+them what it will change.
 
 This is a reminder, not a prohibition: the first time in a top-level task that the AI edits a rule
 file, the hook stops once and reminds it to ask the user. With the agreement, running it again goes
@@ -304,7 +302,7 @@ of other projects. Merging those branches into vedia is done later, as work on v
 ### Layout
 
 vedia holds only the way of developing (the rules, the code that enforces them, git hooks, hook
-settings, lessons). Each project clones vedia and keeps its knowledge right under the clone in
+settings). Each project clones vedia and keeps its knowledge right under the clone in
 `knowledges/`, an independent git repository. vedia's `.gitignore` tracks only vedia's own files and
 ignores everything else whatever its name, so a project's repositories hold none of vedia's files.
 
@@ -313,7 +311,6 @@ ignores everything else whatever its name, so a project's repositories hold none
 |-- vedia/             the rules (this document, vedia.py, git hooks)
 |-- CLAUDE.md          reads @vedia/WORKFLOW.md, and from knowledges/ CLAUDE.md, understanding.md and recent.md
 |-- vedia.json         vedia's settings
-|-- tasks/lessons.md   lessons
 `-- knowledges/        the project's knowledge (an independent repository)
     |-- CLAUDE.md      the project's own instructions
     |-- understanding.md, decisions.md, recent.md
@@ -331,15 +328,15 @@ put in their trees.
 ## What is enforced
 
 1. **No work outside a task:** with no open task, tool calls are refused. Reading `knowledges/`,
-   `vedia/`, `CLAUDE.md`, `tasks/` and `vedia.json`, and the commands `start`, `end`, `wait`, `status`,
+   `vedia/`, `CLAUDE.md` and `vedia.json`, and the commands `start`, `end`, `wait`, `status`,
    `check` and `init` of the table above, are let through
 2. **Tasks stay small:** once a task reaches the limit of actions (`max_actions_per_task` in
    `vedia.json`), further actions are refused until the task is compared and ended, or a subtask starts
 3. **Nesting is kept:** a subtask can start only under the innermost open task, and `end` ends only
    the innermost task, so a task cannot end before its subtasks
 4. **A task ends only once it is compared and updated:** ending needs a result, a comparison and an
-   update. After a mismatch the update can be none only when the cause was a mistake in the work and a
-   lesson was written after the task started
+   update. After a mismatch the update can be none only when the cause was a mistake in the work, and
+   the reason says what the mistake was
 5. **Records are only appended to:** existing lines of the task records cannot change
 6. **Old understanding is not relied on:** a task cannot start on a confirmed or refuted claim whose
    evidence no longer holds (the subject's version or the cited source changed). The claim is checked
