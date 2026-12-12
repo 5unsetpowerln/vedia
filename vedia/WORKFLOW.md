@@ -130,7 +130,7 @@ AI does not take it as its own understanding.
 | Task records | `knowledges/tasks/T-XXXX.md` | One file per top-level task. The starts, waits and ends of its tasks are appended in time order |
 | Reproductions | `knowledges/reproductions/R-XXXX-<name>/` | Scripts run twice to see that a result reproduces. Used inside a task when strong evidence is needed |
 | Shared knowledge | `shared/world-model/`, `shared/reproductions/` (in vedia) | Understanding shared between projects. What may go there is in Shared knowledge |
-| Journal | `.vedia/journal/` | Tool calls and their results, recorded automatically with the task open at the time. Not tracked by git |
+| Journal | `.vedia/journal/` | Everything the user and the AI said, in the original wording, and tool calls and their results with the task open at the time. Recorded automatically, so that how the AI behaved can be examined later to improve vedia. Not tracked by git |
 
 A top-level task's ID is `T-0001`, its subtasks are `T-0001.1` and `T-0001.2`, and their subtasks
 `T-0001.2.1`: the ID tells where a task sits in the tree.

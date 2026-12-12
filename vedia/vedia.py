@@ -282,7 +282,7 @@ def understanding_problem(info, top):
 
 def load_state():
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
-    return {"counts": {}, "last_prompt": None, "commits": {}, **state}
+    return {"counts": {}, "last_prompt": None, "commits": {}, "transcripts": {}, **state}
 
 
 @contextmanager
@@ -1246,9 +1246,53 @@ def session_lines():
 
 
 def cmd_session_start(_args=None):
-    json.load(sys.stdin)
+    payload = json.load(sys.stdin)
+    # The rules are loaded now, so this tells which version of them the conversation that follows was under
+    write_journal([{"time": now(), "session": payload["session_id"], "event": "SessionStart", "source": payload["source"],
+                    "vedia": git("describe", "--always", "--dirty", "--exclude", "*").stdout.strip()}])
+    save_conversations(payload["transcript_path"])
     print("\n".join(session_lines()))
     return 0
+
+
+def write_journal(records):
+    JOURNAL.mkdir(parents=True, exist_ok=True)
+    for record in records:
+        with open(JOURNAL / f"{record['time'][:10]}.jsonl", "a") as journal:
+            journal.write(json.dumps(record, ensure_ascii=False) + "\n")
+
+
+def said(row):
+    """What a transcript row says, as journal records. Tool calls are left out, since cmd_journal records them."""
+    if row.get("attachment", {}).get("type") == "queued_command":
+        # A message sent while the AI was working
+        source, speaker, content = row["attachment"], "user", row["attachment"]["prompt"]
+    elif row.get("type") in {"user", "assistant"}:
+        source, speaker, content = row, row["type"], row["message"]["content"]
+    else:
+        return []
+    # Claude Code also speaks as the user: a hook's feedback, the summary of a compaction, a completion notice
+    if source.get("isMeta") or source.get("isCompactSummary") or (source.get("origin") or {}).get("kind", "human") != "human":
+        speaker = "claude-code"
+    texts = [content] if isinstance(content, str) else [block["text"] for block in content if block["type"] == "text"]
+    time = datetime.fromisoformat(row["timestamp"]).astimezone().isoformat(timespec="milliseconds")
+    model = {"model": row["message"]["model"]} if speaker == "assistant" else {}
+    return [{"time": time, "session": row["sessionId"], "speaker": speaker, **model, "text": text} for text in texts]
+
+
+def save_conversations(transcript):
+    """Copy what was said since the last time from Claude Code's transcripts to the journal, in the original wording.
+    Claude Code does not keep transcripts for good. Going over every session of this clone, not only the current one,
+    also gets what was left of a session that was cut off before its turn ended."""
+    with locked_state() as state:
+        for path in sorted(Path(transcript).parent.glob("*.jsonl")):
+            with open(path, "rb") as file:
+                file.seek(state["transcripts"].get(path.name, 0))
+                # The last line may still be being written; leave it for the next time
+                complete = file.read().rpartition(b"\n")[0]
+            if complete:
+                write_journal(record for line in complete.split(b"\n") for record in said(json.loads(line)))
+                state["transcripts"][path.name] = state["transcripts"].get(path.name, 0) + len(complete) + 1
 
 
 def truncate(value, limit=4000):
@@ -1270,9 +1314,9 @@ def cmd_journal(_args=None):
     else:
         _, _, stack, _ = tasks()
         task = stack[-1] if stack else None
-    JOURNAL.mkdir(parents=True, exist_ok=True)
-    record = {
+    write_journal([{
         "time": now(),
+        "session": payload["session_id"],
         "task": task,
         "agent_id": payload.get("agent_id"),
         "agent_type": payload.get("agent_type"),
@@ -1280,9 +1324,7 @@ def cmd_journal(_args=None):
         "tool": payload["tool_name"],
         "input": truncate(payload["tool_input"]),
         "result": truncate(payload.get("tool_response", payload.get("error"))),
-    }
-    with open(JOURNAL / f"{datetime.now():%Y-%m-%d}.jsonl", "a") as journal:
-        journal.write(json.dumps(record, ensure_ascii=False) + "\n")
+    }])
     return 0
 
 
@@ -1308,6 +1350,7 @@ def uncommitted_top_levels(info):
 
 def cmd_stop(_args=None):
     payload = json.load(sys.stdin)
+    save_conversations(payload["transcript_path"])
     problems = check()
     _, info, stack, _ = tasks()
     # A running subagent resumes the turn with its completion notice, so the turn may end

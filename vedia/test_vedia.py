@@ -130,8 +130,22 @@ class Project:
         return json.loads((directory / "evidence.json").read_text())
 
     def hook(self, event, payload):
+        common = {"session_id": "s1", "source": "startup", "transcript_path": str(self.root / ".vedia/transcripts/s1.jsonl")}
         return subprocess.run([sys.executable, str(self.root / "vedia/hook.py"), event],
-                              input=json.dumps(payload), capture_output=True, text=True)
+                              input=json.dumps({**common, **payload}), capture_output=True, text=True)
+
+    def transcribe(self, *rows, session="s1", end="\n"):
+        """Write rows to a session's transcript as Claude Code does."""
+        path = self.root / f".vedia/transcripts/{session}.jsonl"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a") as transcript:
+            transcript.write("\n".join(json.dumps({"timestamp": "2026-01-02T03:04:05.678Z", "sessionId": session, **row}) for row in rows) + end)
+
+    def journal(self):
+        return [json.loads(line) for path in sorted((self.root / ".vedia/journal").glob("*.jsonl")) for line in path.read_text().splitlines()]
+
+    def said(self):
+        return [(record["speaker"], record["text"]) for record in self.journal() if "speaker" in record]
 
     def tool(self, name="Bash", agent_id=None, **tool_input):
         """Run the PreToolUse hook. Returns the reason when it refuses, or None."""
@@ -327,6 +341,67 @@ class HookTest(unittest.TestCase):
         self.assertIn("vedia/vedia.py is broken", project.tool())
         self.assertIsNone(project.tool("Edit", file_path=str(project.root / "vedia/vedia.py")))
 
+
+
+class ConversationTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+
+    @staticmethod
+    def user(text, **fields):
+        return {"type": "user", "message": {"content": text}, **fields}
+
+    @staticmethod
+    def assistant(*blocks):
+        return {"type": "assistant", "message": {"model": "model-1", "content": list(blocks)}}
+
+    def test_what_was_said_is_saved_once_in_the_original_wording_with_its_speaker(self):
+        project = self.project
+        project.transcribe(
+            self.user("\u6d88\u3059\n  keep this", origin={"kind": "human"}),
+            self.assistant({"type": "thinking", "thinking": ""}, {"type": "text", "text": "I will look"}),
+            self.assistant({"type": "tool_use", "name": "Bash", "input": {"command": "ls"}}),
+            self.user([{"type": "tool_result", "content": "a file"}]),
+            {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "stop that", "origin": {"kind": "human"}}},
+            {"type": "attachment", "attachment": {"type": "queued_command", "prompt": "it ended", "origin": {"kind": "task-notification"}}},
+            self.user("Stop hook feedback", isMeta=True),
+            self.user([{"type": "text", "text": "a summary"}], isCompactSummary=True),
+            {"type": "system", "subtype": "compact_boundary", "account": "private"},
+            self.assistant({"type": "text", "text": "x" * 10000}),
+        )
+        self.assertIsNone(project.stop())
+        expected = [("user", "\u6d88\u3059\n  keep this"), ("assistant", "I will look"), ("user", "stop that"), ("claude-code", "it ended"),
+                    ("claude-code", "Stop hook feedback"), ("claude-code", "a summary"), ("assistant", "x" * 10000)]
+        self.assertEqual(project.said(), expected)
+        record = next(record for record in project.journal() if record.get("text") == "I will look")
+        self.assertEqual((record["session"], record["model"]), ("s1", "model-1"))
+        self.assertIn(":05.678", record["time"])
+        self.assertIsNone(project.stop())
+        self.assertEqual(project.said(), expected)
+
+    def test_a_line_still_being_written_waits_for_the_next_time(self):
+        project = self.project
+        project.transcribe(self.user("first"))
+        project.transcribe(self.user("second"), end="")
+        project.stop()
+        self.assertEqual(project.said(), [("user", "first")])
+        project.transcribe(end="\n")
+        project.stop()
+        self.assertEqual(project.said(), [("user", "first"), ("user", "second")])
+
+    def test_a_session_that_was_cut_off_is_saved_when_the_next_one_starts(self):
+        project = self.project
+        project.transcribe(self.user("cut off"), session="s0")
+        project.hook("session-start", {})
+        self.assertEqual(project.said(), [("user", "cut off")])
+
+    def test_a_session_start_records_the_version_of_the_rules(self):
+        project = self.project
+        project.write("vedia.json", json.dumps({**BASE_CONFIG, "max_actions_per_task": 4}))
+        project.hook("session-start", {"source": "compact"})
+        record = project.journal()[-1]
+        self.assertEqual((record["session"], record["source"]), ("s1", "compact"))
+        self.assertEqual(record["vedia"], project.git("rev-parse", "--short", "HEAD").stdout.strip() + "-dirty")
 
 
 class ReproductionTest(unittest.TestCase):
