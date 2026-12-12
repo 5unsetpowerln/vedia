@@ -44,9 +44,12 @@ The task records are written only by these commands. The record files cannot be 
 | Wait for the user | `python3 vedia/vedia.py wait --for "what the user should check"` |
 | See the open tasks | `python3 vedia/vedia.py status` |
 | Check the records | `python3 vedia/vedia.py check` |
+| Check the diff to commit | `python3 vedia/vedia.py review <product>`, or `review .` for vedia itself |
 | Create and run a reproduction | `python3 vedia/vedia.py new-rep <name>`, `python3 vedia/vedia.py trial R-0001` |
 
-`end` always ends the innermost open task. Ending a top-level task commits `knowledges/`.
+`end` always ends the innermost open task. Ending a top-level task commits `knowledges/`, and is
+refused while vedia itself or a product has uncommitted changes. Only when the user does not want
+them committed, add `--no-commit "reason"`; the files left and the reason are recorded.
 
 ## Order in the conversation
 
@@ -55,7 +58,8 @@ The task records are written only by these commands. The record files cannot be 
 1. [The user] asks for something
 2. [The AI] reads the related world model, and starts a top-level task with `start --request`
 3. [The AI] starts a subtask with `start`, works, compares the result with the prediction, updates the
-   world model, and ends it with `end`, again and again. The next subtask's hypothesis comes from the
+   world model, and ends it with `end`, again and again. A subtask that changed a product or vedia and
+   ended as predicted commits its change before it ends. The next subtask's hypothesis comes from the
    understanding just updated. When a question comes up on the way, a sub-subtask examines it, and the
    chain goes on once it has ended
 4. [The AI] ends the top-level task with `end` (the task records are committed to `knowledges/`)
@@ -143,6 +147,43 @@ records in `evidence.json` whether the two outputs agree, whether the prediction
 guarded path changed, the hashes of the files, and the versions of the subjects. `evidence.json` is
 written only by `trial`.
 
+### Commits
+
+The history of vedia and of each product reads without the records, so their commits are made by the
+AI one logical change at a time, never by vedia. `knowledges/` is a notebook, so it is committed
+automatically for each top-level task.
+
+- **Who commits:** a task without subtasks, once. Its change and its checks are the task's work, so the
+  commit is made inside the task, after the change is checked and before the task ends. The task's end
+  record names the commit
+- **When a task turns out larger:** split it into subtasks before committing. A task with subtasks
+  cannot commit, and a task that committed cannot start subtasks
+- **One logical change per commit:** the tests that check the change, and the documents that describe
+  the changed behavior, go into the same commit. A refactoring that keeps the behavior, formatting, and
+  document-only improvements are tasks of their own
+- **How:** choose the files with `git add <paths>` (not `git add -A`, which would take in the user's or
+  other work), show the diff with `review`, check it, and commit. After changing the index, run
+  `review` again. A fix to the task's own commit is an amend
+- **Content:** code, comments and documents are in English
+- **Message:** English Conventional Commits. The subject is `type(scope): subject`, lowercase, with no
+  period, and the scope names a component. The body says what was wrong and what changed how. No IDs
+  of tasks, claims or reproductions
+
+```
+fix(parser): reject an empty input
+
+The parser indexed the first line unconditionally, so an empty file
+raised an IndexError instead of reporting that the input was empty.
+```
+
+vedia itself is committed the same way. A fix to vedia made while working on a project is a task of
+that project like any other, with its own single commit.
+
+### Branches
+
+Each project works on a branch of its own in its clone of vedia, and fixes vedia there, independently
+of other projects. Merging those branches into vedia is done later, as work on vedia itself.
+
 ### Layout
 
 vedia holds only the way of developing (the rules, the code that enforces them, git hooks, hook
@@ -160,7 +201,14 @@ ignores everything else whatever its name, so a project's repositories hold none
     |-- CLAUDE.md      the project's own instructions
     |-- vedia.json     the project's settings
     `-- tasks/         task records
+`-- <product>/         a product (an independent repository)
 ```
+
+Products also live right under the clone as independent repositories, listed in `product_dirs` of
+`knowledges/vedia.json`. A product holds no files about the AI (`CLAUDE.md`, `.claude/`, `knowledges/`,
+`tasks/`, `vedia.json` and so on). The hooks of `knowledges/` and of the products are turned on by
+`init`, which points their `.git/config` at `vedia/githooks` and `vedia/commit-hooks`, so nothing is
+put in their trees.
 
 ## What is enforced
 
@@ -193,7 +241,18 @@ ignores everything else whatever its name, so a project's repositories hold none
    turn with its completion notice, so the turn may end while one runs; that notice (a message starting
    with `<task-notification>`) does not count as the user's. The record of a top-level task must be
    committed to `knowledges/`
-11. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
+11. **A commit is the checked change of one task:** a commit to vedia or a product is refused outside a
+    task, from a task with subtasks, when its content (the index) is not the tree last shown by
+    `review`, or when a text file has non-ASCII characters. A task commits once: a second commit is
+    undone with its changes staged again, and only an amend of its own commit goes through. A task that
+    committed cannot start subtasks. A commit that changes no content (an empty one, a message fix)
+    needs no review
+12. **Commit messages keep their form:** the subject of a commit to vedia or a product is Conventional
+    Commits, in English, without IDs of the records
+13. **Products stay apart:** `knowledges/` and each product must be an independent repository ignored by
+    vedia, with its hooks on, and a product must hold no files about the AI. A top-level task cannot
+    end with uncommitted changes in vedia or a product, unless `--no-commit` records why
+14. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
    `Task: T-XXXX` or `Task: none (reason)`. Operations that get around git hooks are refused
 
 The entry of the hooks is `vedia/hook.py`, which calls `vedia/vedia.py`. When `vedia.py` is broken and

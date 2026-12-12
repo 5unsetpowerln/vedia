@@ -67,6 +67,28 @@ class Project:
     def config(self, config):
         self.write("knowledges/vedia.json", json.dumps(config))
 
+    def product(self, name="product"):
+        """A product repository registered in the project's settings, with its hooks on."""
+        repo = self.root / name
+        repo.mkdir()
+        self.git("init", "-q", "-b", "main", cwd=repo)
+        self.identify(repo)
+        (repo / "app.py").write_text("print('app')\n")
+        self.git("add", "-A", cwd=repo)
+        self.git("commit", "-q", "--no-verify", "-m", "base", cwd=repo)
+        self.config({**CONFIG, "product_dirs": [name]})
+        assert self.vedia("init").returncode == 0
+        return repo
+
+    def commit_change(self, repo, paths, message="fix(app): print the name", review=True, amend=False):
+        """Stage paths, check the diff with review, and commit through the hooks."""
+        cwd = self.root / repo
+        self.git("add", *paths, cwd=cwd)
+        if review:
+            assert self.vedia("review", repo).returncode == 0
+        return subprocess.run(["git", "-C", str(cwd), "commit", "-q", *(["--amend"] if amend else []), "-m", message],
+                              capture_output=True, text=True)
+
     def claims(self, text, name="part.md"):
         self.write(f"knowledges/world-model/{name}", "# Part\n" + SECTIONS.format(claims=text))
 
@@ -168,6 +190,7 @@ class TaskTest(unittest.TestCase):
         self.assertIn("tasks/lessons.md", project.end(comparison="mismatch", update=mistake).stderr)
         time.sleep(1)
         project.write("tasks/lessons.md", "# Lessons\n\n## Run the command the hypothesis names\n")
+        self.assertEqual(project.commit_change(".", ["tasks/lessons.md"], "docs(lessons): run the command a hypothesis names").returncode, 0)
         self.assertEqual(project.end(comparison="mismatch", update=mistake).returncode, 0)
 
     def test_a_wait_is_recorded_on_the_innermost_task(self):
@@ -337,6 +360,108 @@ class ReproductionTest(unittest.TestCase):
         directory = project.reproduction()
         self.assertIn("not edited directly", project.tool("Write", file_path=str(directory / "evidence.json")))
 
+
+
+class CommitTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+        self.repo = self.project.product()
+
+    def change(self, text="print('name')\n"):
+        (self.repo / "app.py").write_text(text)
+
+    def test_a_commit_needs_an_open_task_and_a_checked_diff(self):
+        project = self.project
+        self.change()
+        self.assertIn("No task is open", project.commit_change("product", ["app.py"], review=False).stderr)
+        project.start(request="build it")
+        self.assertIn("was not checked", project.commit_change("product", ["app.py"], review=False).stderr)
+        self.assertEqual(project.commit_change("product", ["app.py"]).returncode, 0)
+
+    def test_what_is_committed_is_english_and_free_of_record_ids(self):
+        project = self.project
+        project.start(request="build it")
+        self.change("print('\u540d\u524d')\n")
+        self.assertIn("app.py:1", project.commit_change("product", ["app.py"]).stderr)
+        self.change()
+        for message in ("print the name", "fix(app): \u540d\u524d", "fix(app): print the name for T-0001"):
+            self.assertIn("breaks the rules", project.commit_change("product", ["app.py"], message).stderr, message)
+
+    def test_only_a_task_without_subtasks_commits(self):
+        project = self.project
+        project.start(request="build it")
+        project.start()
+        project.end()
+        self.change()
+        self.assertIn("has subtasks, so it cannot commit", project.commit_change("product", ["app.py"]).stderr)
+        project.start()
+        self.assertEqual(project.commit_change("product", ["app.py"]).returncode, 0)
+
+    def test_a_task_commits_once_but_may_amend_its_own_commit(self):
+        project = self.project
+        project.start(request="build it")
+        self.change()
+        project.commit_change("product", ["app.py"])
+        first = project.git("rev-parse", "HEAD", cwd=self.repo).stdout.strip()
+        self.change("print('name!')\n")
+        self.assertIn("this second commit was undone", project.commit_change("product", ["app.py"]).stderr)
+        self.assertEqual(project.git("rev-parse", "HEAD", cwd=self.repo).stdout.strip(), first)
+        self.assertIn("app.py", project.git("diff", "--cached", "--name-only", cwd=self.repo).stdout)
+        self.assertEqual(project.commit_change("product", ["app.py"], amend=True).returncode, 0)
+        (project.root / "vedia/NOTES.md").write_text("notes\n")
+        self.assertIn("commits once", project.commit_change(".", ["vedia/NOTES.md"], "docs(notes): add notes").stderr)
+        project.git("rm", "-q", "--cached", "vedia/NOTES.md")
+        (project.root / "vedia/NOTES.md").unlink()
+        amended = project.git("rev-parse", "HEAD", cwd=self.repo).stdout.strip()
+        project.end()
+        self.assertIn(f"- commit: product@{amended}", project.record())
+
+    def test_a_task_that_committed_cannot_start_subtasks(self):
+        project = self.project
+        project.start(request="build it")
+        self.change()
+        project.commit_change("product", ["app.py"])
+        self.assertIn("split before it commits", project.start().stderr)
+
+    def test_each_task_records_its_own_commit(self):
+        project = self.project
+        project.start(request="build it")
+        for text in ("print('a')\n", "print('b')\n"):
+            project.start()
+            self.change(text)
+            project.commit_change("product", ["app.py"])
+            head = project.git("rev-parse", "HEAD", cwd=self.repo).stdout.strip()
+            project.end()
+            self.assertIn(f"- commit: product@{head}", project.record())
+        self.assertEqual(project.end().returncode, 0)
+
+    def test_a_top_level_task_ends_with_uncommitted_changes_only_when_the_user_says_so(self):
+        project = self.project
+        project.start(request="build it")
+        self.change()
+        ended = project.end()
+        self.assertIn("product/app.py", ended.stderr)
+        no_commit = project.vedia("end", "--result", "r", "--comparison", "match", "--update", "none (n)", "--evidence", "none",
+                                  "--no-commit", "the user will commit it")
+        self.assertEqual(no_commit.returncode, 0)
+        self.assertIn("- why not committed: the user will commit it", project.record())
+
+    def test_vedia_itself_is_committed_the_same_way(self):
+        project = self.project
+        project.start(request="fix vedia")
+        project.write("vedia/NOTES.md", "notes\n")
+        self.assertIn("was not checked", project.commit_change(".", ["vedia/NOTES.md"], "docs(notes): add notes", review=False).stderr)
+        self.assertEqual(project.commit_change(".", ["vedia/NOTES.md"], "docs(notes): add notes").returncode, 0)
+        project.end()
+        self.assertIn("- commit: vedia@", project.record())
+
+    def test_a_product_holds_no_files_about_the_ai_and_keeps_its_hooks_on(self):
+        project = self.project
+        (self.repo / "CLAUDE.md").write_text("rules\n")
+        self.assertIn("holds CLAUDE.md", project.vedia("check").stderr)
+        (self.repo / "CLAUDE.md").unlink()
+        project.git("config", "--unset", "core.hooks" + "Path", cwd=self.repo)
+        self.assertIn("the git hooks of the product product are off", project.vedia("check").stderr)
 
 
 class WorldModelTest(unittest.TestCase):

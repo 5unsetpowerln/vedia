@@ -32,11 +32,15 @@ STATE_DIR = ROOT / ".vedia"
 JOURNAL = STATE_DIR / "journal"
 STATE = STATE_DIR / "state.json"
 STATE_LOCK = STATE_DIR / "state.lock"
+REVIEWS = STATE_DIR / "reviews"
 # vedia's own settings live in vedia.json, the project's in knowledges/vedia.json
 BASE_CONFIG = ROOT / "vedia.json"
 CONFIG = KNOWLEDGES / "vedia.json"
 BASE_KEYS = {"max_actions_per_task", "commit_trailers"}
 KNOWLEDGE_HOOKS = VEDIA_DIR / "githooks"
+# vedia itself and the products share one set of hooks: their commits are made the same way
+COMMIT_HOOKS = VEDIA_DIR / "commit-hooks"
+ROOT_HOOKS = "vedia/commit-hooks"
 CLI = "python3 vedia/vedia.py"
 
 WORLD_SECTIONS = ["Role and design", "Specification", "Implementation", "Exceptions and environments", "Unknowns"]
@@ -61,6 +65,9 @@ SRC = re.compile(r"^([\w.-]+)@([^:]+):([^#]+)(?:#(.+))?$")
 CLAIM_REF = re.compile(r"(?:shared:)?W-\d{3}\b")
 # A commit to knowledges/ names the top-level task it records
 TRAILER = re.compile(r"^Task: (T-\d{4}|none \(.+\))$", re.M)
+COMMIT_SUBJECT = re.compile(r"(feat|fix|docs|test|refactor|build|ci|chore|perf|style|revert)(\([a-z0-9][a-z0-9,._/-]*\))?!?: \S")
+# The history of vedia and of products keeps nothing that points into the records
+RECORD_REFERENCE = re.compile(r"\b(?:T-\d{4}|W-\d{3}|R-\d{4})\b|^Task:", re.M)
 GIT_BYPASS = re.compile(r"\bgit\b[^\n;&|]*(?:--no-verify|core\.hooksPath|\bcommit\b[^\n;&|]*\s-n\b)")
 
 # The commands that write or read the records run outside tasks too
@@ -69,6 +76,8 @@ VEDIA_CALL = re.compile(r"(?<![\w-])vedia\.py\b")
 WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
 READ_TOOLS = {"Read", "Grep", "Glob"}
 FREE_READ = [KNOWLEDGES, VEDIA_DIR, ROOT / "CLAUDE.md", ROOT / "tasks", BASE_CONFIG]
+# Files and directories about the AI, which a product must not hold
+AI_ENTRIES = {"CLAUDE.md", "CLAUDE.local.md", ".claude", ".vedia", "knowledges", "vedia", "tasks", "vedia.json"}
 # Tools that hand work to others rather than observe
 DELEGATION_TOOLS = {"Agent", "Workflow"}
 RUNNING_TASK_TYPES = {"subagent", "workflow"}
@@ -159,7 +168,8 @@ def premise_ranges(premises, claims):
 
 
 def load_state():
-    return json.loads(STATE.read_text()) if STATE.exists() else {"counts": {}, "last_prompt": None}
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    return {"counts": {}, "last_prompt": None, "commits": {}, **state}
 
 
 @contextmanager
@@ -531,6 +541,16 @@ def nested_repo_problems(repo, label, hooks_path):
     return problems
 
 
+def product_problems(name):
+    repo = ROOT / name
+    problems = nested_repo_problems(repo, f"the product {name}", str(COMMIT_HOOKS))
+    if not independent(repo):
+        return problems
+    present = {line.split("/")[0] for line in git("ls-files", "--cached", "--others", "--exclude-standard", repo=repo).stdout.splitlines()}
+    problems += [f"the product {name} holds {entry}, a file about the AI" for entry in sorted(present & AI_ENTRIES)]
+    return problems
+
+
 def config_problems():
     project = json.loads(CONFIG.read_text())
     problems = [f"knowledges/vedia.json holds vedia's setting {key}. Put it in vedia.json" for key in sorted(BASE_KEYS & project.keys())]
@@ -545,8 +565,12 @@ def check():
     claims, world_errors = all_claims()
     errors += world_errors
     evidence = Evidence(info)
+    if git("config", "core.hooksPath").stdout.strip() != ROOT_HOOKS:
+        errors.append(f"vedia's git hooks are off. Run {CLI} init")
     errors += nested_repo_problems(KNOWLEDGES, "knowledges/", str(KNOWLEDGE_HOOKS))
     errors += config_problems()
+    for name in load_config()["product_dirs"]:
+        errors += product_problems(name)
     for claim_id, claim in claims.items():
         errors += [f"{claim_id}: \"{name}\" is missing" for name in ("evidence", "scope") if not claim["fields"].get(name)]
         if claim["state"] not in CLAIM_STATES:
@@ -587,6 +611,10 @@ def cmd_start(args):
     if stale:
         details = "\n".join(f"- {claim_id}: {'; '.join(problems)}" for claim_id, problems in stale.items())
         return fail(f"A claim whose evidence no longer holds cannot be a premise. Check the claim again in a task first:\n{details}")
+    committed = load_state()["commits"].get(stack[-1]) if stack else None
+    if committed:
+        return fail(f"{stack[-1]} has already committed {committed}, so it cannot have subtasks. A task larger than expected is split "
+                    "before it commits. End it, and do the rest as the next task")
     if stack:
         task_id = f"{stack[-1]}.{info[stack[-1]]['children'] + 1}"
     else:
@@ -668,9 +696,21 @@ def cmd_end(args):
 
     fields = {"time": now(), "result": args.result, "comparison": args.comparison,
               "evidence": single_line(args.evidence), "update": update}
+    commit = load_state()["commits"].get(task_id)
+    if commit:
+        fields["commit"] = commit
+    if "." not in task_id:
+        uncommitted = uncommitted_changes()
+        if uncommitted and not args.no_commit:
+            return fail("There are uncommitted changes:\n" + "\n".join(f"- {path}" for path in uncommitted) +
+                        "\nCommit each checked change in its own task. Only when the user does not want it committed, end with --no-commit \"reason\"")
+        if uncommitted:
+            fields["uncommitted changes"] = ", ".join(uncommitted)
+            fields["why not committed"] = args.no_commit
     append_event(task_id, "end", None, fields)
     with locked_state() as state:
         state["counts"].pop(task_id, None)
+        state["commits"].pop(task_id, None)
     if "." in task_id:
         print(f"Ended {task_id}; back in {task_id.rsplit('.', 1)[0]}. Draw the next hypothesis from what was just understood, "
               "and start it as a subtask, or end the parent")
@@ -682,6 +722,12 @@ def cmd_end(args):
         return fail(f"Ended {task_id}, but committing knowledges/ failed. Fix the cause and commit:\n{result.stderr}")
     print(f"Ended and committed {task_id}. Report the result and what is now understood to the user")
     return 0
+
+
+def uncommitted_changes():
+    """Changes left uncommitted in vedia itself and in the products."""
+    repos = [("", ROOT)] + [(f"{name}/", ROOT / name) for name in load_config()["product_dirs"]]
+    return [f"{label}{line[3:]}" for label, repo in repos for line in git("status", "--porcelain", repo=repo).stdout.splitlines()]
 
 
 def commit_message(title, request, result, task_ref):
@@ -725,8 +771,115 @@ def cmd_init(_args=None):
         if not path.exists():
             path.write_text(content)
     # The hooks of the inner repositories are only pointed to from their .git/config; nothing is put in their trees
-    hooks = [(KNOWLEDGES, str(KNOWLEDGE_HOOKS))]
+    hooks = ([(ROOT, ROOT_HOOKS), (KNOWLEDGES, str(KNOWLEDGE_HOOKS))]
+             + [(ROOT / name, str(COMMIT_HOOKS)) for name in load_config()["product_dirs"]])
     return max(git("config", "core.hooksPath", path, repo=repo).returncode for repo, path in hooks)
+
+
+# ---- commits of vedia itself and of products ----
+
+def repo_label(repo):
+    return "vedia" if repo.resolve() == ROOT.resolve() else repo.resolve().relative_to(ROOT.resolve()).as_posix()
+
+
+def cmd_review(args):
+    if args.repo != "." and args.repo not in load_config()["product_dirs"]:
+        return fail(f"{args.repo} is not in product_dirs of knowledges/vedia.json. For vedia itself, give .")
+    repo = ROOT / args.repo
+    diff = git("diff", "--cached", "--stat", "--patch", repo=repo).stdout
+    if not diff:
+        return fail(f"Nothing is staged. Add the files to commit with git -C {args.repo} add <paths> first")
+    tree = git("write-tree", repo=repo).stdout.strip()
+    REVIEWS.mkdir(parents=True, exist_ok=True)
+    (REVIEWS / tree).write_text(now() + "\n")
+    print(diff, end="")
+    print(f"\nCheck this diff, then commit. If the staged files change, run {CLI} review {args.repo} again")
+    return 0
+
+
+def committing_task():
+    """The task a commit belongs to, or why there is none: only a task without subtasks commits."""
+    _, info, stack, errors = tasks()
+    if errors:
+        return None, "The task records break the rules:\n" + "\n".join(errors)
+    if not stack:
+        return None, "No task is open. A commit is made inside the task that made and checked the change"
+    if info[stack[-1]]["children"]:
+        return None, (f"{stack[-1]} has subtasks, so it cannot commit. Only a task without subtasks commits; "
+                      "make the change in a subtask of its own")
+    return stack[-1], None
+
+
+def cmd_commit_pre_commit(_args=None):
+    """What is committed (the index, not the working tree) must be the checked diff, in English, by a task without subtasks."""
+    repo = Path.cwd()
+    _, problem = committing_task()
+    problems = [problem] if problem else []
+    tree = git("write-tree", repo=repo).stdout.strip()
+    head = git("rev-parse", "--verify", "-q", "HEAD^{tree}", repo=repo).stdout.strip() or git("hash-object", "-t", "tree", "/dev/null", repo=repo).stdout.strip()
+    # A commit that changes no content (an empty one, a message fix) has no diff to check
+    if tree != head and not (REVIEWS / tree).exists():
+        target = "." if repo_label(repo) == "vedia" else repo_label(repo)
+        problems.append(f"This diff was not checked. Show it with {CLI} review {target}, check it, then commit")
+    staged = git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z", repo=repo).stdout.split("\0")
+    non_ascii = []
+    for path in filter(None, staged):
+        data = subprocess.run(["git", "show", f":{path}"], capture_output=True, check=True).stdout
+        if b"\0" in data[:8000]:
+            continue  # binary, judged as git does
+        lines = [number for number, line in enumerate(data.splitlines(), 1) if not line.isascii()]
+        if lines:
+            non_ascii.append(f"{path}:{lines[0]}")
+    if non_ascii:
+        problems.append("Code, comments and documents are written in English. These have non-ASCII characters:\n"
+                        + "\n".join(f"- {problem}" for problem in non_ascii))
+    return fail("\n".join(problems)) if problems else 0
+
+
+def cmd_commit_prepare_msg(_args=None):
+    """A task commits once, so only its own commit at the tip may be amended. git tells no hook about --amend,
+    so a second commit on top of it gets through here and is undone after it is made."""
+    task, _ = committing_task()
+    committed = load_state()["commits"].get(task) if task else None
+    if not committed:
+        return 0
+    repo = Path.cwd()
+    if committed == f"{repo_label(repo)}@{git('rev-parse', 'HEAD', repo=repo).stdout.strip()}":
+        return 0
+    return fail(f"{task} has already committed {committed}. A task commits once: do the next change as the next task")
+
+
+def cmd_commit_msg_check(args):
+    message = "\n".join(line for line in Path(args.path).read_text().splitlines() if not line.startswith("#")).strip()
+    problems = []
+    if not COMMIT_SUBJECT.match(message):
+        problems.append("Make the subject \"type(scope): subject\" (e.g. fix(parser): handle an empty input)")
+    if not message.isascii():
+        problems.append("Write it in English")
+    if RECORD_REFERENCE.search(message):
+        problems.append("Leave out the IDs of tasks, claims and reproductions, and the Task: line")
+    if problems:
+        return fail("The commit message breaks the rules:\n" + "\n".join(f"- {problem}" for problem in problems))
+    return 0
+
+
+def cmd_commit_post_commit(_args=None):
+    task, _ = committing_task()
+    if not task:
+        return 0
+    repo = Path.cwd()
+    head = git("rev-parse", "HEAD", repo=repo).stdout.strip()
+    parent = git("rev-parse", "-q", "--verify", "HEAD^", repo=repo).stdout.strip()
+    label = repo_label(repo)
+    with locked_state() as state:
+        if state["commits"].get(task) == f"{label}@{parent}":
+            # Not an amend but a second commit of the task: put its changes back in the index
+            git("reset", "-q", "--soft", "HEAD^", repo=repo)
+            print(f"{task} has already committed {label}@{parent}, so this second commit was undone and its changes are staged again. "
+                  "A task commits once: amend that commit (git commit --amend), or do this change as the next task", file=sys.stderr)
+            return 1
+        state["commits"][task] = f"{label}@{head}"
+    return 0
 
 
 # ---- Claude Code hooks ----
@@ -939,6 +1092,7 @@ def main():
     end.add_argument("--comparison", required=True, help="match, mismatch, or inconclusive")
     end.add_argument("--update", required=True, help="IDs of the updated claims, or none (reason)")
     end.add_argument("--evidence", required=True, help="evidence (rep:, src:, spec:, task:, ref:), or none")
+    end.add_argument("--no-commit", help="why changes are left uncommitted (only when the user does not want them committed)")
     end.set_defaults(handler=cmd_end)
     wait = commands.add_parser("wait", help="record that the innermost task waits for the user")
     wait.add_argument("--for", dest="waiting_for", required=True)
@@ -949,12 +1103,20 @@ def main():
     trial = commands.add_parser("trial", help="run a reproduction twice and record what it showed")
     trial.add_argument("reproduction")
     trial.set_defaults(handler=cmd_trial)
+    review = commands.add_parser("review", help="show the staged diff of a product (or of vedia itself, .) so it can be committed")
+    review.add_argument("repo")
+    review.set_defaults(handler=cmd_review)
+    commit_commit_msg = commands.add_parser("commit-commit-msg")
+    commit_commit_msg.add_argument("path")
+    commit_commit_msg.set_defaults(handler=cmd_commit_msg_check)
     commit_msg = commands.add_parser("commit-msg")
     commit_msg.add_argument("path")
     commit_msg.set_defaults(handler=cmd_commit_msg)
     for name, handler in [("status", cmd_status), ("check", cmd_check), ("init", cmd_init),
                           ("session-start", cmd_session_start), ("prompt", cmd_prompt), ("pre-tool", cmd_pre_tool),
-                          ("journal", cmd_journal), ("stop", cmd_stop)]:
+                          ("journal", cmd_journal), ("stop", cmd_stop),
+                          ("commit-pre-commit", cmd_commit_pre_commit), ("commit-prepare-msg", cmd_commit_prepare_msg),
+                          ("commit-post-commit", cmd_commit_post_commit)]:
         commands.add_parser(name).set_defaults(handler=handler)
     args = parser.parse_args()
     return args.handler(args)
