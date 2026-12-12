@@ -62,6 +62,24 @@ class Project:
     def record(self, top="T-0001"):
         return (self.knowledges / "tasks" / f"{top}.md").read_text()
 
+    def hook(self, event, payload):
+        return subprocess.run([sys.executable, str(self.root / "vedia/hook.py"), event],
+                              input=json.dumps(payload), capture_output=True, text=True)
+
+    def tool(self, name="Bash", **tool_input):
+        """Run the PreToolUse hook. Returns the reason when it refuses, or None."""
+        result = self.hook("pre-tool", {"tool_name": name, "tool_input": tool_input or {"command": "ls"}})
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)["hookSpecificOutput"]["permissionDecisionReason"] if result.stdout.strip() else None
+
+    def prompt(self, text="do it"):
+        return self.hook("prompt", {"prompt": text})
+
+    def stop(self, background_tasks=()):
+        """Run the Stop hook. Returns its message when it blocks the turn's end, or None."""
+        result = self.hook("stop", {"stop_hook_active": False, "background_tasks": list(background_tasks)})
+        return json.loads(result.stdout)["reason"] if result.stdout.strip() else None
+
 
 class TaskTest(unittest.TestCase):
     def setUp(self):
@@ -150,6 +168,95 @@ class TaskTest(unittest.TestCase):
         project = self.project
         project.write("knowledges/vedia.json", json.dumps({**CONFIG, "max_actions_per_task": 5}))
         self.assertIn("max_actions_per_task", project.vedia("check").stderr)
+
+
+class HookTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+
+    def test_tools_are_refused_outside_a_task(self):
+        project = self.project
+        self.assertIn("No task is open", project.tool())
+        project.start(request="make it")
+        self.assertIsNone(project.tool())
+
+    def test_the_knowledge_and_the_rules_can_be_read_outside_a_task(self):
+        project = self.project
+        for path in ("knowledges/vedia.json", "vedia/WORKFLOW.md", "CLAUDE.md", "tasks/lessons.md", "vedia.json"):
+            self.assertIsNone(project.tool("Read", file_path=str(project.root / path)), path)
+        self.assertIn("No task is open", project.tool("Read", file_path=str(project.root / "README.md")))
+
+    def test_vedia_commands_run_outside_a_task_but_not_inside_other_commands(self):
+        project = self.project
+        self.assertIsNone(project.tool(command="python3 vedia/vedia.py status"))
+        self.assertIn("No task is open", project.tool(command="python3 vedia/vedia.py status && ls"))
+
+    def test_a_task_has_a_limited_number_of_actions_and_a_subtask_has_its_own(self):
+        project = self.project
+        project.start(request="make it")
+        for _ in range(3):
+            self.assertIsNone(project.tool())
+        self.assertIn("reached 3 actions", project.tool())
+        project.start()
+        self.assertIsNone(project.tool())
+
+    def test_task_records_cannot_be_edited_directly(self):
+        project = self.project
+        project.start(request="make it")
+        refused = project.tool("Edit", file_path=str(project.knowledges / "tasks/T-0001.md"))
+        self.assertIn("not edited directly", refused)
+
+    def test_getting_around_git_hooks_is_refused(self):
+        project = self.project
+        project.start(request="make it")
+        bypasses = ["git commit --no" + "-verify -m x", "git -c core.hooks" + "Path=/dev/null commit -m x", "git commit -" + "n -m x"]
+        for command in bypasses:
+            self.assertIn("git hooks", project.tool(command=command), command)
+
+    def test_a_turn_ends_with_an_open_task_only_after_a_wait_since_the_users_last_message(self):
+        project = self.project
+        project.prompt()
+        project.start(request="make it")
+        self.assertIn("T-0001 is still open", project.stop())
+        time.sleep(1)
+        project.vedia("wait", "--for", "whether it looks right")
+        self.assertIsNone(project.stop())
+        project.prompt("<task-notification> a subagent finished")
+        self.assertIsNone(project.stop())
+        time.sleep(1)
+        project.prompt("looks wrong")
+        self.assertIn("T-0001 is still open", project.stop())
+        self.assertIsNone(project.stop([{"type": "subagent", "status": "running"}]))
+
+    def test_a_turn_cannot_end_with_an_uncommitted_top_level_record(self):
+        project = self.project
+        project.start(request="make it")
+        project.end()
+        project.git("reset", "-q", "--soft", "HEAD~1", cwd=project.knowledges)
+        self.assertIn("not committed", project.stop())
+
+    def test_tool_calls_are_journaled_with_the_innermost_task(self):
+        project = self.project
+        project.start(request="make it")
+        project.start()
+        project.hook("journal", {"hook_event_name": "PostToolUse", "tool_name": "Bash",
+                                 "tool_input": {"command": "ls"}, "tool_response": {"stdout": "x" * 5000}})
+        record = json.loads(next((project.root / ".vedia/journal").glob("*.jsonl")).read_text())
+        self.assertEqual(record["task"], "T-0001.1")
+        self.assertIn("characters left out", record["result"]["stdout"])
+
+    def test_a_session_starts_with_the_commands_and_the_open_tasks(self):
+        project = self.project
+        project.start(request="make it")
+        shown = project.hook("session-start", {}).stdout
+        self.assertIn("python3 vedia/vedia.py start", shown)
+        self.assertIn("- T-0001 title", shown)
+
+    def test_a_broken_vedia_lets_only_its_repair_through(self):
+        project = self.project
+        project.write("vedia/vedia.py", "this is not python\n")
+        self.assertIn("vedia/vedia.py is broken", project.tool())
+        self.assertIsNone(project.tool("Edit", file_path=str(project.root / "vedia/vedia.py")))
 
 
 if __name__ == "__main__":

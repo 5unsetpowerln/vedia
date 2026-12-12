@@ -8,6 +8,7 @@ import argparse
 import fcntl
 import json
 import re
+import shlex
 import subprocess
 import sys
 from contextlib import contextmanager
@@ -22,6 +23,7 @@ KNOWLEDGES = ROOT / "knowledges"
 TASKS = KNOWLEDGES / "tasks"
 LESSONS = ROOT / "tasks/lessons.md"
 STATE_DIR = ROOT / ".vedia"
+JOURNAL = STATE_DIR / "journal"
 STATE = STATE_DIR / "state.json"
 STATE_LOCK = STATE_DIR / "state.lock"
 # vedia's own settings live in vedia.json, the project's in knowledges/vedia.json
@@ -41,6 +43,17 @@ EVENT = re.compile(r"^## (start|wait|share|end) (T-\d{4}(?:\.\d+)*)(?:: (.*))?$"
 CLAIM_REF = re.compile(r"(?:shared:)?W-\d{3}\b")
 # A commit to knowledges/ names the top-level task it records
 TRAILER = re.compile(r"^Task: (T-\d{4}|none \(.+\))$", re.M)
+GIT_BYPASS = re.compile(r"\bgit\b[^\n;&|]*(?:--no-verify|core\.hooksPath|\bcommit\b[^\n;&|]*\s-n\b)")
+
+# The commands that write or read the records run outside tasks too
+FREE_COMMANDS = {"start", "end", "wait", "status", "check", "init"}
+VEDIA_CALL = re.compile(r"(?<![\w-])vedia\.py\b")
+WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
+READ_TOOLS = {"Read", "Grep", "Glob"}
+FREE_READ = [KNOWLEDGES, VEDIA_DIR, ROOT / "CLAUDE.md", ROOT / "tasks", BASE_CONFIG]
+RUNNING_TASK_TYPES = {"subagent", "workflow"}
+# How a background subagent's completion notice starts. Its prompt_id changes when it starts a new turn, so it cannot tell them apart
+TASK_NOTIFICATION = "<task-notification>"
 
 START_USAGE = (
     f'{CLI} start --request "summary of the user\'s request (top-level tasks only)" --title "title" '
@@ -334,6 +347,189 @@ def cmd_init(_args=None):
     return max(git("config", "core.hooksPath", path, repo=repo).returncode for repo, path in hooks)
 
 
+# ---- Claude Code hooks ----
+
+def resolve(path):
+    candidate = Path(path).expanduser()
+    return (candidate if candidate.is_absolute() else ROOT / candidate).resolve()
+
+
+def within(path, bases):
+    return any(path == base.resolve() or base.resolve() in path.parents for base in bases)
+
+
+def vedia_command(command):
+    """When the command is a single vedia command, return its subcommand."""
+    if "$(" in command or "`" in command:
+        return None
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    if any(token and set(token) <= set("();<>|&") for token in tokens):
+        return None
+    if len(tokens) >= 3 and tokens[0] == "python3" and resolve(tokens[1].replace("$CLAUDE_PROJECT_DIR", str(ROOT))) == VEDIA_DIR / "vedia.py":
+        return tokens[2]
+    return None
+
+
+def deny(reason):
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": reason,
+    }}, ensure_ascii=False))
+    return 0
+
+
+def cmd_pre_tool(_args=None):
+    payload = json.load(sys.stdin)
+    tool, tool_input = payload["tool_name"], payload["tool_input"]
+    command = tool_input.get("command", "") if tool == "Bash" else ""
+    targets = [resolve(tool_input[key]) for key in ("file_path", "notebook_path", "path") if tool_input.get(key)]
+    if GIT_BYPASS.search(command):
+        return deny("Getting around git hooks is not allowed. Fix what the hook reports")
+    if vedia_command(command) in FREE_COMMANDS:
+        return 0
+    if tool in WRITE_TOOLS and any(within(target, [TASKS]) for target in targets):
+        return deny(f"Task records are not edited directly. Write them with {CLI} start / wait / end")
+    if tool in READ_TOOLS and targets and all(within(target, FREE_READ) for target in targets):
+        return 0
+    _, _, stack, errors = tasks()
+    if errors:
+        return deny("The task records break the rules. Fix them before working:\n" + "\n".join(errors))
+    if not stack:
+        return deny("No task is open, so this was refused. All work happens inside a task. Start one first:\n"
+                    f"{START_USAGE}\nThe world model in knowledges/ can be read before starting, to choose the premise. How to work is in vedia/WORKFLOW.md")
+    limit = load_config()["max_actions_per_task"]
+    current = stack[-1]
+    with locked_state() as state:
+        count = state["counts"].get(current, 0) + 1
+        if count <= limit:
+            state["counts"][current] = count
+    if count > limit:
+        return deny(f"Task {current} has reached {limit} actions. Compare the result with the prediction, update the understanding, and end it:\n"
+                    f"{END_USAGE}\nor start the next hypothesis as a subtask:\n{START_USAGE}")
+    return 0
+
+
+def cmd_prompt(_args=None):
+    payload = json.load(sys.stdin)
+    # This hook also fires on a background subagent's completion notice. Keep only the user's turns, so a wait is not undone
+    if not payload.get("prompt", "").startswith(TASK_NOTIFICATION):
+        with locked_state() as state:
+            state["last_prompt"] = now()
+    _, info, stack, errors = tasks()
+    if errors:
+        print("The task records break the rules:\n" + "\n".join(errors))
+    elif stack:
+        path = " > ".join(f"{task_id} {info[task_id]['title']}" for task_id in stack)
+        print(f"Open: {path}\nIf this message is part of that work, go on inside it. If it is a new request, end the open tasks first ({END_USAGE})")
+    else:
+        print(f"No task is open. If this message needs work (reading files, running commands, editing), start a top-level task first:\n{START_USAGE}\n"
+              "No task is needed to answer a question or a remark")
+    return 0
+
+
+def session_lines():
+    """What every session starts with, also after a compaction."""
+    errors = check()
+    _, info, stack, _ = tasks()
+    lines = ["# Developing through tasks (vedia/WORKFLOW.md)", ""]
+    if errors:
+        lines += ["## The records break the rules (fix them first)", *[f"- {error}" for error in errors], ""]
+    lines += [
+        "## Commands",
+        f"- start a task: {START_USAGE}",
+        f"- end a task: {END_USAGE}",
+        f"- wait for the user: {WAIT_USAGE}",
+        f"- see the open tasks: {CLI} status",
+        "",
+        "## Open tasks",
+        *([f"- {task_id} {info[task_id]['title']}" for task_id in stack] or ["- none"]),
+    ]
+    return lines
+
+
+def cmd_session_start(_args=None):
+    json.load(sys.stdin)
+    print("\n".join(session_lines()))
+    return 0
+
+
+def truncate(value, limit=4000):
+    if isinstance(value, str):
+        return value if len(value) <= limit else value[:limit] + f"...({len(value) - limit} characters left out)"
+    if isinstance(value, dict):
+        return {key: truncate(item, limit) for key, item in value.items()}
+    if isinstance(value, list):
+        return [truncate(item, limit) for item in value]
+    return value
+
+
+def cmd_journal(_args=None):
+    payload = json.load(sys.stdin)
+    _, _, stack, _ = tasks()
+    JOURNAL.mkdir(parents=True, exist_ok=True)
+    record = {
+        "time": now(),
+        "task": stack[-1] if stack else None,
+        "agent_id": payload.get("agent_id"),
+        "agent_type": payload.get("agent_type"),
+        "event": payload["hook_event_name"],
+        "tool": payload["tool_name"],
+        "input": truncate(payload["tool_input"]),
+        "result": truncate(payload.get("tool_response", payload.get("error"))),
+    }
+    with open(JOURNAL / f"{datetime.now():%Y-%m-%d}.jsonl", "a") as journal:
+        journal.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return 0
+
+
+def waiting_for_user(info, stack, state):
+    """What the innermost task waits for, when it recorded a wait after the user's last message."""
+    if not stack or not info[stack[-1]]["waits"]:
+        return None
+    wait = info[stack[-1]]["waits"][-1]
+    last_prompt = state["last_prompt"]
+    if last_prompt and datetime.fromisoformat(wait["time"]) <= datetime.fromisoformat(last_prompt):
+        return None
+    return wait.get("waiting for")
+
+
+def uncommitted_top_levels(info):
+    return [
+        task_id for task_id, item in info.items()
+        if "." not in task_id and item["end"]
+        and (git("ls-files", "--error-unmatch", f"tasks/{task_id}.md", repo=KNOWLEDGES).returncode
+             or git("diff", "--quiet", "HEAD", "--", f"tasks/{task_id}.md", repo=KNOWLEDGES).returncode)
+    ]
+
+
+def cmd_stop(_args=None):
+    payload = json.load(sys.stdin)
+    problems = check()
+    _, info, stack, _ = tasks()
+    # A running subagent resumes the turn with its completion notice, so the turn may end
+    running = [task for task in payload.get("background_tasks", [])
+               if task.get("type") in RUNNING_TASK_TYPES and task.get("status") == "running"]
+    if stack and not running and waiting_for_user(info, stack, load_state()) is None:
+        problems.append(f"Task {stack[-1]} is still open. Compare the result with the prediction and end it ({END_USAGE}). "
+                        f"To wait for the user, record what it waits for ({WAIT_USAGE})")
+    problems += [f"The record of top-level task {task_id} is not committed. Commit it" for task_id in uncommitted_top_levels(info)]
+    if not problems:
+        return 0
+    message = "The rules are broken:\n" + "\n".join(f"- {problem}" for problem in problems)
+    # The second time, stop anyway so the turn does not loop forever, but show the user what is broken
+    if payload.get("stop_hook_active"):
+        print(json.dumps({"systemMessage": message}, ensure_ascii=False))
+    else:
+        print(json.dumps({"decision": "block", "reason": message}, ensure_ascii=False))
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(prog=CLI)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -356,7 +552,9 @@ def main():
     commit_msg = commands.add_parser("commit-msg")
     commit_msg.add_argument("path")
     commit_msg.set_defaults(handler=cmd_commit_msg)
-    for name, handler in [("status", cmd_status), ("check", cmd_check), ("init", cmd_init)]:
+    for name, handler in [("status", cmd_status), ("check", cmd_check), ("init", cmd_init),
+                          ("session-start", cmd_session_start), ("prompt", cmd_prompt), ("pre-tool", cmd_pre_tool),
+                          ("journal", cmd_journal), ("stop", cmd_stop)]:
         commands.add_parser(name).set_defaults(handler=handler)
     args = parser.parse_args()
     return args.handler(args)

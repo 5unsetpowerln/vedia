@@ -87,6 +87,7 @@ records and in the commits of `knowledges/`.
 | Record | Where | What it is for |
 |---|---|---|
 | Task records | `knowledges/tasks/T-XXXX.md` | One file per top-level task. The starts, waits and ends of its tasks are appended in time order |
+| Journal | `.vedia/journal/` | Tool calls and their results, recorded automatically with the task open at the time. Not tracked by git |
 
 A top-level task's ID is `T-0001`, its subtasks are `T-0001.1` and `T-0001.2`, and their subtasks
 `T-0001.2.1`: the ID tells where a task sits in the tree.
@@ -112,14 +113,28 @@ ignores everything else whatever its name, so a project's repositories hold none
 
 ## What is enforced
 
-1. **Nesting is kept:** a subtask can start only under the innermost open task, and `end` ends only
+1. **No work outside a task:** with no open task, tool calls are refused. Reading `knowledges/`,
+   `vedia/`, `CLAUDE.md`, `tasks/` and `vedia.json`, and the commands `start`, `end`, `wait`, `status`,
+   `check` and `init` of the table above, are let through
+2. **Tasks stay small:** once a task reaches the limit of actions (`max_actions_per_task` in
+   `vedia.json`), further actions are refused until the task is compared and ended, or a subtask starts
+3. **Nesting is kept:** a subtask can start only under the innermost open task, and `end` ends only
    the innermost task, so a task cannot end before its subtasks
-2. **A task ends only once it is compared and updated:** ending needs a result, a comparison and an
+4. **A task ends only once it is compared and updated:** ending needs a result, a comparison and an
    update. After a mismatch the update can be none only when the cause was a mistake in the work and a
    lesson was written after the task started
-3. **Records are only appended to:** existing lines of the task records cannot change
-4. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
-   `Task: T-XXXX` or `Task: none (reason)`
+5. **Records are only appended to:** existing lines of the task records cannot change
+6. **No turn ends with work left behind:** when a turn ends, the only open task allowed is the
+   innermost one that recorded a wait after the user's last message. A running subagent resumes the
+   turn with its completion notice, so the turn may end while one runs; that notice (a message starting
+   with `<task-notification>`) does not count as the user's. The record of a top-level task must be
+   committed to `knowledges/`
+7. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
+   `Task: T-XXXX` or `Task: none (reason)`. Operations that get around git hooks are refused
+
+The entry of the hooks is `vedia/hook.py`, which calls `vedia/vedia.py`. When `vedia.py` is broken and
+does not run, only reading and writing files in `vedia/` is let through, and everything else is refused
+with the error, so a broken `vedia.py` can still be read and fixed.
 
 ## Settings
 
