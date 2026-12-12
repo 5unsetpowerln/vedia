@@ -114,7 +114,9 @@ AI does not take it as its own understanding.
 
 | Record | Where | What it is for |
 |---|---|---|
-| Worldview | `knowledges/worldview.md` | The criteria for choosing, and what would refute each |
+| Understanding | `knowledges/understanding.md` | What every task needs to know about the project. Loaded in every session and after every compaction |
+| Decisions | `knowledges/decisions.md` | Designs and specifications decided in discussions with the user, as they stand now. Read when a task touches them |
+| Recent decisions | `knowledges/recent.md` | The decisions made during the open top-level task, written by vedia. Loaded in every session and after every compaction |
 | World model | `knowledges/world-model/<thing>.md` | A systematic understanding of each thing the work deals with, one document per thing |
 | Task records | `knowledges/tasks/T-XXXX.md` | One file per top-level task. The starts, waits and ends of its tasks are appended in time order |
 | Reproductions | `knowledges/reproductions/R-XXXX-<name>/` | Scripts run twice to see that a result reproduces. Used inside a task when strong evidence is needed |
@@ -123,6 +125,27 @@ AI does not take it as its own understanding.
 
 A top-level task's ID is `T-0001`, its subtasks are `T-0001.1` and `T-0001.2`, and their subtasks
 `T-0001.2.1`: the ID tells where a task sits in the tree.
+
+### Understanding and decisions
+
+Knowledge is not squeezed out of every piece of work. What the project is for, how it should be
+designed and what it holds to come out of discussions with the user, and are kept in three files
+that differ in when they are loaded:
+
+- **`decisions.md`:** every design and specification decided in a discussion, as it stands now. The AI
+  writes a decision there as soon as it is made, and replaces it when it is made again; how it got
+  there stays in the task records and git. Each decision is an item (a line starting with `- `, with
+  indented lines under it), and says what would show it is not kept. It is read when a task touches
+  what it decides
+- **`understanding.md`:** only the decisions that every task needs to know, whatever it works on. It is
+  changed only with the user's agreement
+- **`recent.md`:** the items of `decisions.md` added, changed, replaced or withdrawn during the open
+  top-level task, written by vedia from the changes since `knowledges/` was last committed, and
+  emptied when the task ends. It keeps the decisions of the work in progress through a compaction
+
+`CLAUDE.md` imports `understanding.md` and `recent.md`, so both are in full in every session and after
+every compaction. A hook's output reaches the AI only up to 10,000 characters, so nothing that must
+always be seen is passed through a hook.
 
 ### World model
 
@@ -142,8 +165,8 @@ explain each other:
 A claim goes in the document of the thing whose behavior or state it states, not by where it was
 found or what it is used for. When it is not yet known which thing causes a behavior, the claim goes in
 the document of the thing the work used directly, says that the cause is unknown, and moves once the
-cause is known. Ideas and policies are not things: how a product is designed goes in the product's
-document.
+cause is known. Ideas and policies are not things: how a product should be, as decided with the user,
+goes in `decisions.md`, and how it is, as observed, goes in the product's document.
 
 Each document has these headings in this order. Explain in prose how the claims relate and why, so
 the document predicts what an unchecked case will do.
@@ -272,11 +295,12 @@ ignores everything else whatever its name, so a project's repositories hold none
 ```
 <project>/             a clone of vedia
 |-- vedia/             the rules (this document, vedia.py, git hooks)
-|-- CLAUDE.md          reads @vedia/WORKFLOW.md and @knowledges/CLAUDE.md
+|-- CLAUDE.md          reads @vedia/WORKFLOW.md, and from knowledges/ CLAUDE.md, understanding.md and recent.md
 |-- vedia.json         vedia's settings
 |-- tasks/lessons.md   lessons
 `-- knowledges/        the project's knowledge (an independent repository)
     |-- CLAUDE.md      the project's own instructions
+    |-- understanding.md, decisions.md, recent.md
     |-- vedia.json     the project's settings
     `-- tasks/         task records
 `-- <product>/         a product (an independent repository)

@@ -26,7 +26,11 @@ VEDIA_DIR = Path(__file__).resolve().parent
 ROOT = VEDIA_DIR.parent
 KNOWLEDGES = ROOT / "knowledges"
 TASKS = KNOWLEDGES / "tasks"
-WORLDVIEW = KNOWLEDGES / "worldview.md"
+# What every task needs, what discussions decided, and what was decided during the open top-level task.
+# CLAUDE.md imports the first and the last, so they are in full in every session and after every compaction
+UNDERSTANDING = KNOWLEDGES / "understanding.md"
+DECISIONS = KNOWLEDGES / "decisions.md"
+RECENT = KNOWLEDGES / "recent.md"
 REPRODUCTIONS = KNOWLEDGES / "reproductions"
 LESSONS = ROOT / "tasks/lessons.md"
 STATE_DIR = ROOT / ".vedia"
@@ -126,7 +130,10 @@ END_USAGE = (
 )
 WAIT_USAGE = f'{CLI} wait --for "what the user should check"'
 TEMPLATES = {
-    WORLDVIEW: "# Worldview\n\nThe criteria for choosing, and what would refute each.\n\n| Criterion | Refuted if |\n|---|---|\n",
+    UNDERSTANDING: ("# Understanding\n\nWhat every task needs to know about the project: the decisions that hold for all of its work, "
+                    "each with what would show it is not kept. Changed only with the user's agreement.\n"),
+    DECISIONS: ("# Decisions\n\nDesigns and specifications decided in discussions with the user, as they stand now. "
+                "A decision made again replaces the old one.\n"),
     CONFIG: json.dumps({
         "name": ROOT.name,
         "product_dirs": [],
@@ -198,6 +205,39 @@ def premise_ranges(premises, claims):
     return ("The premises, and the scope each was checked in:\n" + "\n".join(lines) +
             "\nCompare the conditions this task relies on (where the work happens, where what it makes is used) with the scopes. "
             "If it relies on a condition outside a scope, first check the claim under that condition in a subtask")
+
+
+RECENT_HEADER = ("# Recent decisions\n\nDecisions of knowledges/decisions.md made during the open top-level task, "
+                 "taken by vedia from the file's changes since knowledges/ was last committed. Emptied when the task ends.\n")
+
+
+def decision_items(text):
+    """The top-level items of a decisions document: a line starting with "- " and the indented lines under it."""
+    items = []
+    for line in text.splitlines():
+        if line.startswith("- "):
+            items.append(line)
+        elif items and line.startswith("  ") and line.strip():
+            items[-1] += "\n" + line
+    return items
+
+
+def write_recent():
+    """Write what decisions.md gained and lost since HEAD, so the decisions of the work in progress survive a compaction."""
+    if not DECISIONS.exists():
+        return
+    current = decision_items(DECISIONS.read_text())
+    head = git("show", "HEAD:decisions.md", repo=KNOWLEDGES)
+    before = decision_items(head.stdout) if head.returncode == 0 else []
+    decided = [item for item in current if item not in before]
+    gone = [item for item in before if item not in current]
+    text = RECENT_HEADER
+    if decided:
+        text += "\n## Decided or changed\n\n" + "\n".join(decided) + "\n"
+    if gone:
+        text += "\n## Replaced or withdrawn\n\n" + "\n".join(gone) + "\n"
+    if not RECENT.exists() or RECENT.read_text() != text:
+        RECENT.write_text(text)
 
 
 def load_state():
@@ -774,6 +814,8 @@ def cmd_end(args):
               "and start it as a subtask, or end the parent")
         return 0
     title, request = info[task_id]["title"], info[task_id]["start"]["request"]
+    # The decisions of this task become part of decisions.md as committed, so nothing is recent any more
+    RECENT.write_text(RECENT_HEADER)
     git("add", "-A", repo=KNOWLEDGES)
     result = git("commit", "-q", "-F", "-", stdin=commit_message(title, request, args.result, task_id), repo=KNOWLEDGES)
     if result.returncode:
@@ -855,7 +897,7 @@ def cmd_init(_args=None):
         git("init", "-q", repo=KNOWLEDGES)
     for directory in (TASKS, PROJECT_STORE.world_model, REPRODUCTIONS):
         directory.mkdir(parents=True, exist_ok=True)
-    for path, content in TEMPLATES.items():
+    for path, content in {**TEMPLATES, RECENT: RECENT_HEADER}.items():
         if not path.exists():
             path.write_text(content)
     # The hooks of the inner repositories are only pointed to from their .git/config; nothing is put in their trees
@@ -1107,6 +1149,7 @@ def cmd_subagent_start(_args=None):
 
 def cmd_prompt(_args=None):
     payload = json.load(sys.stdin)
+    write_recent()
     # This hook also fires on a background subagent's completion notice. Keep only the user's turns, so a wait is not undone
     if not payload.get("prompt", "").startswith(TASK_NOTIFICATION):
         with locked_state() as state:
@@ -1141,16 +1184,14 @@ def session_lines():
         "## Open tasks",
         *([f"- {task_id} {info[task_id]['title']}" for task_id in stack] or ["- none"]),
         "",
-        WORLDVIEW.read_text().strip() if WORLDVIEW.exists() else "",
-        "",
-        "# Claims of the world model",
-        "",
+        # Claude Code keeps a hook's output only up to 10,000 characters, so the claims themselves are not listed here.
+        # A task's premises show their claims when it starts
+        "## World model (read a document when a task deals with its thing)",
     ]
     claims, _ = all_claims()
-    for path in sorted({claim["file"] for claim in claims.values()}):
-        lines.append(f"## {path}")
-        lines += [f"- {claim_id} ({claim['state']}): {claim['text']} / scope: {claim['fields'].get('scope')}"
-                  for claim_id, claim in claims.items() if claim["file"] == path]
+    counts = Counter(str(claim["file"]) for claim in claims.values())
+    lines += [f"- {path}: {count} claim{'' if count == 1 else 's'}" for path, count in sorted(counts.items())] or ["- none"]
+    lines += ["", "Decisions made with the user are in knowledges/decisions.md; read it when a task touches what it decides"]
     return lines
 
 
@@ -1172,6 +1213,7 @@ def truncate(value, limit=4000):
 
 def cmd_journal(_args=None):
     payload = json.load(sys.stdin)
+    write_recent()
     agent_id = payload.get("agent_id")
     if agent_id:
         task = (agent_record(agent_id) or {}).get("task")

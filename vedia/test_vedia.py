@@ -583,8 +583,8 @@ class SharedKnowledgeTest(unittest.TestCase):
         project.shared_claims("- W-001 (hypothesis): the shared claim\n  - evidence: none (a guess)\n  - scope: Claude Code 2.1\n")
         self.assertEqual(self.errors(), "")
         shown = project.hook("session-start", {}).stdout
-        self.assertIn("- W-001 (hypothesis): the project's claim", shown)
-        self.assertIn("- shared:W-001 (hypothesis): the shared claim", shown)
+        self.assertIn("- world-model/part.md: 1 claim", shown)
+        self.assertIn("- shared/world-model/claude-code.md: 1 claim", shown)
         started = project.start(request="look into it", premise="shared:W-001")
         self.assertIn("shared:W-001 (hypothesis): the shared claim / scope: Claude Code 2.1", started.stdout)
         self.assertIn("not in the world model", project.start(premise="shared:W-002").stderr)
@@ -751,12 +751,55 @@ class WorldModelTest(unittest.TestCase):
         project.observe("Bash", command="git -C source show v1:load.c")
         self.assertEqual(project.end(update="W-001").returncode, 0)
 
-    def test_a_session_starts_with_the_worldview_and_the_claims(self):
+    def test_a_session_lists_the_world_model_within_what_a_hook_can_deliver(self):
         project = self.project
-        project.claims("- W-001 (hypothesis): it works\n  - evidence: none (a guess)\n  - scope: unchecked\n")
+        claims = "".join(f"- W-{n:03d} (hypothesis): claim {n} about the part, long enough to add up across many claims\n"
+                         "  - evidence: none (a guess)\n  - scope: part 1.0\n" for n in range(1, 301))
+        project.claims(claims)
         shown = project.hook("session-start", {}).stdout
-        self.assertIn("# Worldview", shown)
-        self.assertIn("- W-001 (hypothesis): it works / scope: unchecked", shown)
+        self.assertIn("- world-model/part.md: 300 claims", shown)
+        self.assertNotIn("claim 1 about the part", shown)
+        # Claude Code keeps only 10,000 characters of a hook's output in the context
+        self.assertLess(len(shown), 10000)
+
+
+class DecisionTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+        self.recent = self.project.knowledges / "recent.md"
+
+    def decide(self, text):
+        self.project.write("knowledges/decisions.md", "# Decisions\n\n" + text)
+        # Any tool call refreshes the recent decisions
+        self.project.observe("Bash", command="ls")
+        return self.recent.read_text()
+
+    def test_init_lays_out_the_understanding_the_decisions_and_the_recent_decisions(self):
+        knowledges = self.project.knowledges
+        self.assertIn("Changed only with the user's agreement", (knowledges / "understanding.md").read_text())
+        self.assertIn("replaces the old one", (knowledges / "decisions.md").read_text())
+        self.assertIn("# Recent decisions", self.recent.read_text())
+
+    def test_claude_md_loads_the_understanding_and_the_recent_decisions_but_not_all_decisions(self):
+        imports = (VEDIA_DIR.parent / "CLAUDE.md").read_text()
+        self.assertIn("@knowledges/understanding.md", imports)
+        self.assertIn("@knowledges/recent.md", imports)
+        self.assertNotIn("@knowledges/decisions.md", imports)
+
+    def test_decisions_of_the_open_task_are_recent_until_it_ends(self):
+        project = self.project
+        project.write("knowledges/decisions.md", "# Decisions\n\n- Keys follow tmux\n  - refuted if: a key differs from tmux\n- No mouse\n")
+        project.commit()
+        project.start(request="decide more")
+        recent = self.decide("- Keys follow tmux and screen\n  - refuted if: a key differs from both\n- No mouse\n- Dark theme only\n")
+        decided = recent.split("## Decided or changed")[1].split("## Replaced or withdrawn")[0]
+        self.assertIn("- Keys follow tmux and screen\n  - refuted if: a key differs from both", decided)
+        self.assertIn("- Dark theme only", decided)
+        self.assertNotIn("No mouse", recent)
+        self.assertIn("- Keys follow tmux\n  - refuted if: a key differs from tmux", recent.split("## Replaced or withdrawn")[1])
+        self.assertEqual(project.end().returncode, 0)
+        self.assertNotIn("Dark theme only", self.recent.read_text())
+        self.assertEqual(project.git("status", "--porcelain", cwd=project.knowledges).stdout, "")
 
 
 if __name__ == "__main__":
