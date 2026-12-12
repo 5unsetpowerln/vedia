@@ -57,7 +57,7 @@ SHARED_CONDITION = (
 )
 # The rules are every file vedia tracks except the shared knowledge. Changing them is not forbidden;
 # the AI is reminded to ask the user before it does
-RULES = [ROOT / ".gitignore", ROOT / ".claude", ROOT / "CLAUDE.md", ROOT / "README.md", VEDIA_DIR, BASE_CONFIG]
+RULE_ENTRIES = [".gitignore", ".claude", "CLAUDE.md", "README.md", "vedia", "vedia.json"]
 RULES_NOTICE = (
     "This changes the rules (vedia/, CLAUDE.md, README.md, .claude/, vedia.json, .gitignore). "
     "Before changing the rules, tell the user what will change and why, and get their agreement. "
@@ -672,11 +672,22 @@ def shared_problems():
     return problems
 
 
+def is_vedia(repo):
+    """Whether a product is vedia itself, developed as a product."""
+    return (repo / "vedia/vedia.py").exists()
+
+
+def rule_files():
+    """The rules in force, and those of vedia itself when it is developed as a product."""
+    repos = [ROOT, *(repo for repo in (ROOT / name for name in load_config()["product_dirs"]) if is_vedia(repo))]
+    return [repo / entry for repo in repos for entry in RULE_ENTRIES]
+
+
 def product_problems(name):
     repo = ROOT / name
     problems = nested_repo_problems(repo, f"the product {name}", str(COMMIT_HOOKS))
-    # When vedia itself is developed as a product, the files about the AI are what it is made of
-    if not independent(repo) or (repo / "vedia/vedia.py").exists():
+    # The files about the AI are what vedia itself is made of
+    if not independent(repo) or is_vedia(repo):
         return problems
     present = {line.split("/")[0] for line in git("ls-files", "--cached", "--others", "--exclude-standard", repo=repo).stdout.splitlines()}
     problems += [f"the product {name} holds {entry}, a file about the AI" for entry in sorted(present & AI_ENTRIES)]
@@ -1129,7 +1140,7 @@ def cmd_pre_tool(_args=None):
         return deny(f"evidence.json is not edited directly. {CLI} trial records it")
     if tool in READ_TOOLS and targets and all(within(target, FREE_READ) for target in targets):
         return 0
-    if tool in WRITE_TOOLS and any(within(target, RULES) for target in targets):
+    if tool in WRITE_TOOLS and any(within(target, rule_files()) for target in targets):
         # Not forbidden: the first time in each top-level task, stop once so the AI asks the user first
         _, _, stack, _ = tasks()
         if stack:

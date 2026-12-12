@@ -235,7 +235,8 @@ written only by `trial`.
 The rules are every file vedia tracks except the shared knowledge (`shared/`): `vedia/`, `CLAUDE.md`,
 `README.md`, `.claude/`, `vedia.json` and `.gitignore`. Before changing the rules, the AI tells the user
 what will change and why, and gets their agreement. When the user asks for a change, the AI still tells
-them what it will change.
+them what it will change. When vedia itself is developed as a product, the same files of that product
+are rules too.
 
 This is a reminder, not a prohibition: the first time in a top-level task that the AI edits a rule
 file, the hook stops once and reminds it to ask the user. With the agreement, running it again goes

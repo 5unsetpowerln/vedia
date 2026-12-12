@@ -620,6 +620,15 @@ class RuleTest(unittest.TestCase):
         project.start(request="change them again")
         self.assertIn("tell the user", project.tool("Write", file_path=str(project.root / "CLAUDE.md")))
 
+    def test_the_rules_of_vedia_developed_as_a_product_are_asked_about_too(self):
+        project = Project(self)
+        repo = project.product()
+        project.start(request="improve vedia")
+        self.assertIsNone(project.tool("Edit", file_path=str(repo / "README.md")))
+        (repo / "vedia").mkdir()
+        (repo / "vedia/vedia.py").write_text("print('vedia')\n")
+        self.assertIn("tell the user", project.tool("Edit", file_path=str(repo / "vedia/WORKFLOW.md")))
+
 
 class SharedKnowledgeTest(unittest.TestCase):
     def setUp(self):
