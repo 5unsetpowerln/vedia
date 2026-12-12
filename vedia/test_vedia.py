@@ -11,7 +11,8 @@ from pathlib import Path
 
 VEDIA_DIR = Path(__file__).resolve().parent
 BASE_CONFIG = {"max_actions_per_task": 3, "commit_trailers": []}
-CONFIG = {"name": "project", "product_dirs": [], "recommendations": []}
+CONFIG = {"name": "project", "product_dirs": [], "versions": {"tool": "echo tool-1"},
+          "trial": {"env": {}, "guard_paths": []}, "recommendations": []}
 
 
 class Project:
@@ -61,6 +62,16 @@ class Project:
 
     def record(self, top="T-0001"):
         return (self.knowledges / "tasks" / f"{top}.md").read_text()
+
+    def reproduction(self, script="echo ok", expected="ok"):
+        directory = self.root / self.vedia("new-rep", "sample").stdout.split()[0]
+        (directory / "hypothesis.md").write_text("- hypothesis: ok is printed\n- fails if: ok is not printed\n")
+        (directory / "expected.txt").write_text(expected + "\n")
+        (directory / "run.sh").write_text(script + "\n")
+        return directory
+
+    def evidence(self, directory):
+        return json.loads((directory / "evidence.json").read_text())
 
     def hook(self, event, payload):
         return subprocess.run([sys.executable, str(self.root / "vedia/hook.py"), event],
@@ -257,6 +268,48 @@ class HookTest(unittest.TestCase):
         project.write("vedia/vedia.py", "this is not python\n")
         self.assertIn("vedia/vedia.py is broken", project.tool())
         self.assertIsNone(project.tool("Edit", file_path=str(project.root / "vedia/vedia.py")))
+
+
+
+class ReproductionTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+        self.project.start(request="check it")
+
+    def test_a_trial_needs_the_hypothesis_and_the_prediction_first(self):
+        project = self.project
+        project.vedia("new-rep", "sample")
+        self.assertIn("Write the hypothesis and the prediction first", project.vedia("trial", "R-0001").stderr)
+
+    def test_a_trial_runs_twice_and_records_what_it_saw(self):
+        project = self.project
+        directory = project.reproduction()
+        self.assertEqual(project.vedia("trial", "R-0001").returncode, 0)
+        evidence = project.evidence(directory)
+        self.assertTrue(evidence["reproducible"])
+        self.assertTrue(evidence["expectation_matched"])
+        self.assertEqual(evidence["versions"], {"tool": "tool-1"})
+        self.assertIn("run.sh", evidence["inputs"])
+
+    def test_output_that_differs_between_runs_is_not_reproduced(self):
+        project = self.project
+        directory = project.reproduction(script="echo $RANDOM$RANDOM$RANDOM")
+        self.assertNotEqual(project.vedia("trial", "R-0001").returncode, 0)
+        self.assertFalse(project.evidence(directory)["reproducible"])
+
+    def test_a_trial_reports_a_guarded_path_it_changed(self):
+        project = self.project
+        guarded = project.root / "guarded"
+        guarded.mkdir()
+        project.write("knowledges/vedia.json", json.dumps({**CONFIG, "trial": {"env": {}, "guard_paths": [str(guarded)]}}))
+        directory = project.reproduction(script=f"touch {guarded}/new; echo ok")
+        project.vedia("trial", "R-0001")
+        self.assertFalse(project.evidence(directory)["guard_unchanged"])
+
+    def test_the_record_of_a_trial_cannot_be_edited_directly(self):
+        project = self.project
+        directory = project.reproduction()
+        self.assertIn("not edited directly", project.tool("Write", file_path=str(directory / "evidence.json")))
 
 
 if __name__ == "__main__":

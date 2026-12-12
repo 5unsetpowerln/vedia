@@ -1,7 +1,8 @@
 {
   "permissions": {
     "deny": [
-      "Edit(knowledges/tasks/**)"
+      "Edit(knowledges/tasks/**)",
+      "Edit(knowledges/reproductions/**/evidence.json)"
     ]
   },
   "hooks": {

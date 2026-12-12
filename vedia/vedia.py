@@ -6,11 +6,15 @@ Claude Code runs. How to work with them is in vedia/WORKFLOW.md.
 """
 import argparse
 import fcntl
+import hashlib
 import json
+import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +25,7 @@ VEDIA_DIR = Path(__file__).resolve().parent
 ROOT = VEDIA_DIR.parent
 KNOWLEDGES = ROOT / "knowledges"
 TASKS = KNOWLEDGES / "tasks"
+REPRODUCTIONS = KNOWLEDGES / "reproductions"
 LESSONS = ROOT / "tasks/lessons.md"
 STATE_DIR = ROOT / ".vedia"
 JOURNAL = STATE_DIR / "journal"
@@ -36,6 +41,7 @@ CLI = "python3 vedia/vedia.py"
 COMPARISONS = {"match", "mismatch", "inconclusive"}
 START_FIELDS = ["time", "premise", "hypothesis", "prediction"]
 END_FIELDS = ["time", "result", "comparison", "evidence", "update"]
+HYPOTHESIS_FIELDS = ["hypothesis", "fails if"]
 
 FIELD = re.compile(r"^- ([^:\n]+?):[ \t]*(.*)$", re.M)
 EVENT = re.compile(r"^## (start|wait|share|end) (T-\d{4}(?:\.\d+)*)(?:: (.*))?$", re.M)
@@ -66,12 +72,36 @@ END_USAGE = (
 )
 WAIT_USAGE = f'{CLI} wait --for "what the user should check"'
 TEMPLATES = {
-    CONFIG: json.dumps({"name": ROOT.name, "product_dirs": [], "recommendations": []}, indent=2) + "\n",
+    CONFIG: json.dumps({
+        "name": ROOT.name,
+        "product_dirs": [],
+        "versions": {},
+        "trial": {"env": {}, "guard_paths": []},
+        "recommendations": [],
+    }, indent=2) + "\n",
 }
+
+
+class Store:
+    """Where world-model claims and reproductions live."""
+
+    def __init__(self, prefix, base, world_model, reproductions, config):
+        self.prefix = prefix  # put before IDs to tell them from another store's
+        self.base = base  # the root of the store's paths, and the git repository that tracks it
+        self.world_model = world_model
+        self.reproductions = reproductions
+        self.config = config
+
+
+PROJECT_STORE = Store("", KNOWLEDGES, KNOWLEDGES / "world-model", REPRODUCTIONS, lambda: load_config())
 
 
 def git(*args, repo=ROOT, stdin=None):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, input=stdin)
+
+
+def sh(command):
+    return subprocess.run(command, shell=True, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def now():
@@ -95,6 +125,10 @@ def load_config():
 def recommendations():
     items = load_config()["recommendations"]
     return "Recommended (nothing stops you, but think about each every time):\n" + "\n".join(f"- {item}" for item in items) if items else ""
+
+
+def current_versions(config):
+    return {name: sh(command) for name, command in config["versions"].items()}
 
 
 def load_state():
@@ -183,6 +217,98 @@ def append_event(task_id, kind, title, fields):
     prefix = "\n" if path.exists() else ""
     with open(path, "a") as record:
         record.write(f"{prefix}{heading}\n{body}")
+
+
+# ---- reproductions ----
+
+def reproduction_dirs(store=PROJECT_STORE):
+    return {path.name[:6]: path for path in sorted(store.reproductions.glob("R-[0-9][0-9][0-9][0-9]-*")) if path.is_dir()}
+
+
+def input_hashes(directory):
+    return {
+        path.relative_to(directory).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(directory.rglob("*"))
+        if path.is_file() and path.name != "evidence.json"
+    }
+
+
+def expected_lines(directory):
+    path = directory / "expected.txt"
+    return [line for line in path.read_text().splitlines() if line.strip()] if path.exists() else []
+
+
+def guard_state(paths):
+    state = {}
+    for path in paths:
+        if path.exists():
+            entries = [path, *sorted(path.iterdir())] if path.is_dir() else [path]
+            state[str(path)] = [(entry.name, entry.stat().st_mtime_ns) for entry in entries]
+    return state
+
+
+def run_once(directory, trial):
+    work = Path(tempfile.mkdtemp(prefix="vedia-trial-"))
+    try:
+        env = {**os.environ, **{name: value.replace("{work}", str(work)) for name, value in trial["env"].items()}}
+        return subprocess.run(["bash", str(directory / "run.sh"), str(work / "run")],
+                              capture_output=True, text=True, env=env, timeout=600)
+    finally:
+        shutil.rmtree(work)
+
+
+def cmd_new_rep(args):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.name):
+        return fail("Name it with lowercase letters, digits and hyphens")
+    store = PROJECT_STORE
+    number = max((int(reproduction_id[2:]) for reproduction_id in reproduction_dirs(store)), default=0) + 1
+    directory = store.reproductions / f"R-{number:04d}-{args.name}"
+    directory.mkdir(parents=True)
+    (directory / "hypothesis.md").write_text("".join(f"- {field}: \n" for field in HYPOTHESIS_FIELDS))
+    (directory / "expected.txt").write_text("")
+    (directory / "run.sh").write_text("#!/usr/bin/env bash\n# usage: run.sh <working directory>\nset -euo pipefail\nwork=$1\nmkdir -p \"$work\"\n")
+    print(f"{directory.relative_to(ROOT)} created. Write hypothesis.md, expected.txt and run.sh, then run "
+          f"{CLI} trial {store.prefix}R-{number:04d}")
+    return 0
+
+
+def cmd_trial(args):
+    store = PROJECT_STORE
+    directory = reproduction_dirs(store).get(args.reproduction.removeprefix(store.prefix))
+    if directory is None:
+        return fail(f"There is no reproduction {args.reproduction}")
+    hypothesis = dict(FIELD.findall((directory / "hypothesis.md").read_text())) if (directory / "hypothesis.md").exists() else {}
+    problems = [f"\"{name}\" in hypothesis.md is empty" for name in HYPOTHESIS_FIELDS if not hypothesis.get(name)]
+    if not expected_lines(directory):
+        problems.append("expected.txt holds no prediction")
+    if problems:
+        return fail("Write the hypothesis and the prediction first:\n" + "\n".join(problems))
+
+    config = store.config()
+    guards = [Path(path).expanduser() for path in config["trial"]["guard_paths"]]
+    before = guard_state(guards)
+    runs = [run_once(directory, config["trial"]) for _ in range(2)]
+    reproducible = all(run.returncode == 0 for run in runs) and runs[0].stdout == runs[1].stdout
+    unmatched = [line for line in expected_lines(directory) if line not in runs[0].stdout]
+    record = {
+        "reproduction": args.reproduction,
+        "recorded_at": now(),
+        "versions": current_versions(config),
+        "inputs": input_hashes(directory),
+        "return_codes": [run.returncode for run in runs],
+        "reproducible": reproducible,
+        "expectation_matched": not unmatched,
+        "unmatched_expectations": unmatched,
+        "guard_unchanged": before == guard_state(guards),
+        "stdout": runs[0].stdout if reproducible else [run.stdout for run in runs],
+    }
+    (directory / "evidence.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n")
+    print(runs[0].stdout, end="")
+    print(f"reproduced: {reproducible} / matched the prediction: {not unmatched} / guarded paths unchanged: {record['guard_unchanged']}")
+    for run in runs:
+        if run.returncode:
+            print(run.stderr[-2000:], file=sys.stderr)
+    return 0 if reproducible else 1
 
 
 # ---- checks ----
@@ -338,7 +464,8 @@ def cmd_init(_args=None):
     if not independent(KNOWLEDGES):
         KNOWLEDGES.mkdir(exist_ok=True)
         git("init", "-q", repo=KNOWLEDGES)
-    TASKS.mkdir(parents=True, exist_ok=True)
+    for directory in (TASKS, REPRODUCTIONS):
+        directory.mkdir(parents=True, exist_ok=True)
     for path, content in TEMPLATES.items():
         if not path.exists():
             path.write_text(content)
@@ -395,6 +522,8 @@ def cmd_pre_tool(_args=None):
         return 0
     if tool in WRITE_TOOLS and any(within(target, [TASKS]) for target in targets):
         return deny(f"Task records are not edited directly. Write them with {CLI} start / wait / end")
+    if tool in WRITE_TOOLS and any(target.name == "evidence.json" for target in targets):
+        return deny(f"evidence.json is not edited directly. {CLI} trial records it")
     if tool in READ_TOOLS and targets and all(within(target, FREE_READ) for target in targets):
         return 0
     _, _, stack, errors = tasks()
@@ -549,6 +678,12 @@ def main():
     wait = commands.add_parser("wait", help="record that the innermost task waits for the user")
     wait.add_argument("--for", dest="waiting_for", required=True)
     wait.set_defaults(handler=cmd_wait)
+    new_rep = commands.add_parser("new-rep", help="create a reproduction")
+    new_rep.add_argument("name")
+    new_rep.set_defaults(handler=cmd_new_rep)
+    trial = commands.add_parser("trial", help="run a reproduction twice and record what it showed")
+    trial.add_argument("reproduction")
+    trial.set_defaults(handler=cmd_trial)
     commit_msg = commands.add_parser("commit-msg")
     commit_msg.add_argument("path")
     commit_msg.set_defaults(handler=cmd_commit_msg)

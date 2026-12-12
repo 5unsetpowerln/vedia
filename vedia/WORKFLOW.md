@@ -44,6 +44,7 @@ The task records are written only by these commands. The record files cannot be 
 | Wait for the user | `python3 vedia/vedia.py wait --for "what the user should check"` |
 | See the open tasks | `python3 vedia/vedia.py status` |
 | Check the records | `python3 vedia/vedia.py check` |
+| Create and run a reproduction | `python3 vedia/vedia.py new-rep <name>`, `python3 vedia/vedia.py trial R-0001` |
 
 `end` always ends the innermost open task. Ending a top-level task commits `knowledges/`.
 
@@ -87,10 +88,20 @@ records and in the commits of `knowledges/`.
 | Record | Where | What it is for |
 |---|---|---|
 | Task records | `knowledges/tasks/T-XXXX.md` | One file per top-level task. The starts, waits and ends of its tasks are appended in time order |
+| Reproductions | `knowledges/reproductions/R-XXXX-<name>/` | Scripts run twice to see that a result reproduces. Used inside a task when strong evidence is needed |
 | Journal | `.vedia/journal/` | Tool calls and their results, recorded automatically with the task open at the time. Not tracked by git |
 
 A top-level task's ID is `T-0001`, its subtasks are `T-0001.1` and `T-0001.2`, and their subtasks
 `T-0001.2.1`: the ID tells where a task sits in the tree.
+
+### Reproductions
+
+`new-rep` creates a directory with `hypothesis.md` (the hypothesis, and what would show it fails),
+`expected.txt` (lines the output should contain) and `run.sh`. `trial` refuses to run until the
+hypothesis and the prediction are written, runs `run.sh` twice in fresh working directories, and
+records in `evidence.json` whether the two outputs agree, whether the prediction appears, whether a
+guarded path changed, the hashes of the files, and the versions of the subjects. `evidence.json` is
+written only by `trial`.
 
 ### Layout
 
@@ -153,6 +164,11 @@ vedia's `vedia.json` holds the settings shared by all projects:
 {
   "name": "<the project's name>",
   "product_dirs": ["<directories of the product repositories>"],
+  "versions": {"<subject>": "<command that prints its current version>"},
+  "trial": {
+    "env": {"<environment variable>": "<value; {work} is the working directory>"},
+    "guard_paths": ["<paths a reproduction must not change while it runs>"]
+  },
   "recommendations": ["<shown at every start without stopping anything>"]
 }
 ```
