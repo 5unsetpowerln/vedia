@@ -26,8 +26,9 @@ VEDIA_DIR = Path(__file__).resolve().parent
 ROOT = VEDIA_DIR.parent
 KNOWLEDGES = ROOT / "knowledges"
 TASKS = KNOWLEDGES / "tasks"
-# What every task needs, what discussions decided, and what was decided during the open top-level task.
-# CLAUDE.md imports the first and the last, so they are in full in every session and after every compaction
+# What the project wants the AI told, what every task needs, what discussions decided, and what was decided during
+# the open top-level task. CLAUDE.md imports all but the third, so they are in full in every session and after every compaction
+INSTRUCTIONS = KNOWLEDGES / "instructions.md"
 UNDERSTANDING = KNOWLEDGES / "understanding.md"
 DECISIONS = KNOWLEDGES / "decisions.md"
 RECENT = KNOWLEDGES / "recent.md"
@@ -131,6 +132,7 @@ WAIT_USAGE = f'{CLI} wait --for "what the user should check"'
 UNDERSTANDING_USAGE = (f'{CLI} wait --for "whether to change understanding.md as proposed" '
                        '--understanding "the proposed change to understanding.md, or that it stays as it is"')
 TEMPLATES = {
+    INSTRUCTIONS: "# Instructions\n\nWhat this project wants the AI told in every session, besides vedia's rules.\n",
     UNDERSTANDING: ("# Understanding\n\nWhat every task needs to know about the project: the decisions that hold for all of its work, "
                     "each with what would show it is not kept. Changed only with the user's agreement.\n"),
     DECISIONS: ("# Decisions\n\nDesigns and specifications decided in discussions with the user, as they stand now. "

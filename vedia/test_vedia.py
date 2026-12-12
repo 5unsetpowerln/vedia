@@ -862,14 +862,16 @@ class DecisionTest(unittest.TestCase):
         self.project.observe("Bash", command="ls")
         return self.recent.read_text()
 
-    def test_init_lays_out_the_understanding_the_decisions_and_the_recent_decisions(self):
+    def test_init_lays_out_the_instructions_the_understanding_and_the_decisions(self):
         knowledges = self.project.knowledges
+        self.assertIn("told in every session", (knowledges / "instructions.md").read_text())
         self.assertIn("Changed only with the user's agreement", (knowledges / "understanding.md").read_text())
         self.assertIn("replaces the old one", (knowledges / "decisions.md").read_text())
         self.assertIn("# Recent decisions", self.recent.read_text())
 
-    def test_claude_md_loads_the_understanding_and_the_recent_decisions_but_not_all_decisions(self):
+    def test_claude_md_loads_the_instructions_the_understanding_and_the_recent_decisions_but_not_all_decisions(self):
         imports = (VEDIA_DIR.parent / "CLAUDE.md").read_text()
+        self.assertIn("@knowledges/instructions.md", imports)
         self.assertIn("@knowledges/understanding.md", imports)
         self.assertIn("@knowledges/recent.md", imports)
         self.assertNotIn("@knowledges/decisions.md", imports)

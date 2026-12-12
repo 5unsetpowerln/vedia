@@ -312,10 +312,10 @@ ignores everything else whatever its name, so a project's repositories hold none
 ```
 <project>/             a clone of vedia
 |-- vedia/             the rules (this document, vedia.py, git hooks)
-|-- CLAUDE.md          reads @vedia/WORKFLOW.md, and from knowledges/ CLAUDE.md, understanding.md and recent.md
+|-- CLAUDE.md          reads @vedia/WORKFLOW.md, and from knowledges/ instructions.md, understanding.md and recent.md
 |-- vedia.json         vedia's settings
 `-- knowledges/        the project's knowledge (an independent repository)
-    |-- CLAUDE.md      the project's own instructions
+    |-- instructions.md  what this project wants the AI told in every session
     |-- understanding.md, decisions.md, recent.md
     |-- vedia.json     the project's settings
     `-- tasks/         task records

@@ -2,7 +2,7 @@
 
 @vedia/WORKFLOW.md
 
-@knowledges/CLAUDE.md
+@knowledges/instructions.md
 
 @knowledges/understanding.md
 

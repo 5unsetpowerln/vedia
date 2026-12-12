@@ -16,7 +16,7 @@ clone as well. vedia ignores both, so a clone tracks only vedia itself.
 
 The user's own `~/.claude/CLAUDE.md` is not loaded in a clone (`claudeMdExcludes` in
 `.claude/settings.json`), so vedia does not depend on it. What every project needs belongs in
-`vedia/WORKFLOW.md`, and what one project needs in `knowledges/CLAUDE.md`. Plugins and hooks of the
+`vedia/WORKFLOW.md`, and what one project needs in `knowledges/instructions.md`. Plugins and hooks of the
 user's own still apply.
 
 ## Developing vedia with vedia
