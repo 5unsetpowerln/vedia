@@ -115,7 +115,7 @@ AI does not take it as its own understanding.
 | Record | Where | What it is for |
 |---|---|---|
 | Worldview | `knowledges/worldview.md` | The criteria for choosing, and what would refute each |
-| World model | `knowledges/world-model/<component>.md` | A systematic understanding of each component of what the work deals with |
+| World model | `knowledges/world-model/<thing>.md` | A systematic understanding of each thing the work deals with, one document per thing |
 | Task records | `knowledges/tasks/T-XXXX.md` | One file per top-level task. The starts, waits and ends of its tasks are appended in time order |
 | Reproductions | `knowledges/reproductions/R-XXXX-<name>/` | Scripts run twice to see that a result reproduces. Used inside a task when strong evidence is needed |
 | Shared knowledge | `shared/world-model/`, `shared/reproductions/` (in vedia) | Understanding shared between projects. What may go there is in Shared knowledge |
@@ -126,11 +126,30 @@ A top-level task's ID is `T-0001`, its subtasks are `T-0001.1` and `T-0001.2`, a
 
 ### World model
 
-One document per component, with these headings in this order. Explain in prose how the claims relate
-and why, so the document predicts what an unchecked case will do.
+A document is about one thing, and is named after it. A thing is one of these three, each of which
+has one version at a time, so the claims of one document rest on the same implementation and can
+explain each other:
+
+1. **External software or a service:** one document per name it is distributed under (`alacritty`,
+   `reqwest`, `tmux-pain-control`). Things used together or for the same purpose are still separate
+   documents
+2. **A product:** one document per product repository, named as in `product_dirs`. Its parts are not
+   separate documents
+3. **A host:** one document per machine, named by its host name. It holds what is installed and in
+   which version, the hardware, and the network. How software behaves on the host goes in that
+   software's document
+
+A claim goes in the document of the thing whose behavior or state it states, not by where it was
+found or what it is used for. When it is not yet known which thing causes a behavior, the claim goes in
+the document of the thing the work used directly, says that the cause is unknown, and moves once the
+cause is known. Ideas and policies are not things: how a product is designed goes in the product's
+document.
+
+Each document has these headings in this order. Explain in prose how the claims relate and why, so
+the document predicts what an unchecked case will do.
 
 ```markdown
-# <component>
+# <thing>
 ## Role and design
 ## Specification
 ## Implementation
@@ -148,7 +167,8 @@ A claim is written like this:
 
 - The state is `hypothesis`, `confirmed` or `refuted`
 - A hypothesis with nothing to refer to has `evidence: none (where it came from)`
-- The scope holds the versions and conditions the claim was checked under
+- The scope starts with the thing and its version (a product: its name and commit; a host: its name and
+  the date observed), then holds the other versions and conditions the claim was checked under
 - A refuted claim is not removed; its state becomes `refuted`
 - A task that updates a claim adds `task:<its ID>` to the evidence
 
@@ -198,7 +218,7 @@ Before writing shared knowledge, run `share` inside a task to declare which of t
 why. The declaration is recorded, and `shared/` can be written only while that task is open. A commit
 of `shared/` is refused unless an open task declared it.
 
-- Claims go in `shared/world-model/<component>.md`, in the same form as the project's world model, and
+- Claims go in `shared/world-model/<thing>.md`, divided and written the same way as the project's world model, and
   are referred to as `shared:W-001` elsewhere. They live in vedia's repository, so they are in English
 - A task cited as evidence names its project, as `task:windows-execution/T-0057.2`. A task of another
   project cannot be looked up from this clone, so only its form is checked
