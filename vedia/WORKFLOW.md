@@ -42,6 +42,13 @@ implementation.
 Talk with the user, and write the records in `knowledges/`, in the user's language. Everything
 committed to vedia itself and to products is written in English.
 
+## Cheatsheets
+
+`vedia/cheatsheets/<category>/` holds sheets of what to do in which situation, such as how to write
+something or which tool to use. Look there before searching the web for a convention. What a project
+always needs, it loads in every session with a line in `knowledges/instructions.md`, such as
+`@../vedia/cheatsheets/japanese/writing.md`.
+
 ## Commands
 
 The task records are written only by these commands. The record files cannot be edited directly.
