@@ -14,6 +14,11 @@ clone as well. vedia ignores both, so a clone tracks only vedia itself.
 `-- <product>/        a product (an independent repository)
 ```
 
+The user's own `~/.claude/CLAUDE.md` is not loaded in a clone (`claudeMdExcludes` in
+`.claude/settings.json`), so vedia does not depend on it. What every project needs belongs in
+`vedia/WORKFLOW.md`, and what one project needs in `knowledges/CLAUDE.md`. Plugins and hooks of the
+user's own still apply.
+
 ## Developing vedia with vedia
 
 A project can develop vedia itself as a product: clone vedia once more inside the clone, as `inner/` for

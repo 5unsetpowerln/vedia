@@ -1,4 +1,5 @@
 {
+  "claudeMdExcludes": ["**/.claude/CLAUDE.md"],
   "permissions": {
     "deny": [
       "Edit(knowledges/tasks/**)",
