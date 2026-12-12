@@ -13,3 +13,21 @@ clone as well. vedia ignores both, so a clone tracks only vedia itself.
 |-- knowledges/       the project's knowledge (an independent repository)
 `-- <product>/        a product (an independent repository)
 ```
+
+## Developing vedia with vedia
+
+A project can develop vedia itself as a product: clone vedia once more inside the clone, as `inner/` for
+example, list it in `product_dirs` of `knowledges/vedia.json`, and run `python3 vedia/vedia.py init`.
+
+Claude Code loads the `CLAUDE.md` of a directory as soon as it reads a file there. Without the setting
+below, reading any file of `inner/` gives the AI the rules being developed next to the rules in force.
+Create `.claude/settings.local.json` in the outer clone to keep them out:
+
+```json
+{
+  "claudeMdExcludes": ["**/inner/CLAUDE.md"]
+}
+```
+
+git does not track this file, so create it on every machine, before starting Claude Code. When the
+inner clone has another name, change the pattern to match.
