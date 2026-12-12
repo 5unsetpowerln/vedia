@@ -1,0 +1,14 @@
+# vedia tracks only its own files. Everything a project puts into its clone (knowledges/, products,
+# working directories) is ignored, whatever its name.
+/*
+!/.gitignore
+!/.claude/
+!/CLAUDE.md
+!/README.md
+!/vedia/
+!/vedia.json
+!/shared/
+!/tasks/
+__pycache__/
+# Claude Code writes the user's own permission choices here
+/.claude/settings.local.json
