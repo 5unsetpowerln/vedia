@@ -335,6 +335,10 @@ Products also live right under the clone as independent repositories, listed in 
 products are turned on by `init`, which points their `.git/config` at `vedia/githooks` and
 `vedia/commit-hooks`, so nothing is put in their trees.
 
+Create no files outside the clone, other than temporary ones, unless a purpose clearly needs them
+there. When a tool puts its files elsewhere by default, such as in the home directory, point it inside
+the clone.
+
 ## What is enforced
 
 1. **No work outside a task:** with no open task, tool calls are refused. Reading `knowledges/`,
