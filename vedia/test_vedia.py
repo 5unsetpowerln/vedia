@@ -542,6 +542,15 @@ class CommitTest(unittest.TestCase):
         project.git("config", "--unset", "core.hooks" + "Path", cwd=self.repo)
         self.assertIn("the git hooks of the product product are off", project.vedia("check").stderr)
 
+    def test_vedia_itself_can_be_developed_as_a_product(self):
+        project = self.project
+        (self.repo / "CLAUDE.md").write_text("rules\n")
+        (self.repo / "vedia").mkdir()
+        (self.repo / "vedia/vedia.py").write_text("print('vedia')\n")
+        self.assertEqual(project.vedia("check").stderr, "")
+        project.start(request="improve vedia")
+        self.assertEqual(project.commit_change("product", ["CLAUDE.md", "vedia"], "feat(vedia): start").returncode, 0)
+
 
 class SubagentTest(unittest.TestCase):
     def setUp(self):

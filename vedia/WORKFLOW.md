@@ -323,9 +323,9 @@ ignores everything else whatever its name, so a project's repositories hold none
 
 Products also live right under the clone as independent repositories, listed in `product_dirs` of
 `knowledges/vedia.json`. A product holds no files about the AI (`CLAUDE.md`, `.claude/`, `knowledges/`,
-`tasks/`, `vedia.json` and so on). The hooks of `knowledges/` and of the products are turned on by
-`init`, which points their `.git/config` at `vedia/githooks` and `vedia/commit-hooks`, so nothing is
-put in their trees.
+`tasks/`, `vedia.json` and so on), unless it is vedia itself. The hooks of `knowledges/` and of the
+products are turned on by `init`, which points their `.git/config` at `vedia/githooks` and
+`vedia/commit-hooks`, so nothing is put in their trees.
 
 ## What is enforced
 
@@ -367,8 +367,9 @@ put in their trees.
 12. **Commit messages keep their form:** the subject of a commit to vedia or a product is Conventional
     Commits, in English, without IDs of the records
 13. **Products stay apart:** `knowledges/` and each product must be an independent repository ignored by
-    vedia, with its hooks on, and a product must hold no files about the AI. A top-level task cannot
-    end with uncommitted changes in vedia or a product, unless `--no-commit` records why
+    vedia, with its hooks on, and a product other than vedia itself must hold no files about the AI. A
+    top-level task cannot end with uncommitted changes in vedia or a product, unless `--no-commit`
+    records why
 14. **Shared knowledge is declared first:** while no open task has declared it with `share`, writing to
     `shared/` is refused with what may go there, and so is committing a change to it
 15. **Shared knowledge keeps its form:** `shared/` may hold only `vedia.json`, world-model documents

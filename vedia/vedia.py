@@ -675,7 +675,8 @@ def shared_problems():
 def product_problems(name):
     repo = ROOT / name
     problems = nested_repo_problems(repo, f"the product {name}", str(COMMIT_HOOKS))
-    if not independent(repo):
+    # When vedia itself is developed as a product, the files about the AI are what it is made of
+    if not independent(repo) or (repo / "vedia/vedia.py").exists():
         return problems
     present = {line.split("/")[0] for line in git("ls-files", "--cached", "--others", "--exclude-standard", repo=repo).stdout.splitlines()}
     problems += [f"the product {name} holds {entry}, a file about the AI" for entry in sorted(present & AI_ENTRIES)]
