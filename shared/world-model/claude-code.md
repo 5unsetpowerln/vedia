@@ -24,6 +24,12 @@ session and after every compaction belongs in files imported by CLAUDE.md, not i
 - W-004 (hypothesis): The input of every hook tried (SessionStart, UserPromptSubmit, PostToolUse, Stop, SessionEnd) has transcript_path, the session's transcript. Rows are written to it with a delay: at UserPromptSubmit of the first message the file did not exist yet, and at PostToolUse the reply before the tool call and the call itself were still missing. At Stop everything was there, including the last reply, which Stop also passes as last_assistant_message
   - evidence: task:vedia/T-0007.1
   - scope: claude-code 2.1.346 / Linux / claude -p --model haiku / one session with one tool call
+- W-005 (confirmed): The setting claudeMdExcludes skips CLAUDE.md files whose absolute path matches one of its glob patterns. It works at any settings layer, and only a managed CLAUDE.md cannot be excluded. With "**/.claude/CLAUDE.md" in the .claude/settings.json of a clone of vedia, the user's ~/.claude/CLAUDE.md was no longer in the context in 3 of 3 sessions, while WORKFLOW.md, imported by the project's CLAUDE.md, still was. Without it both were there in 3 of 3
+  - evidence: spec:https://code.claude.com/docs/en/memory.md, task:vedia/T-0008
+  - scope: claude-code 2.1.346 / Linux / claude -p --model haiku, asked which files it saw / a clone under /mnt/data. Under /tmp the project's CLAUDE.md was not loaded with or without the setting
+- W-006 (hypothesis): Long instruction files are followed less well. The documentation says to aim for under 200 lines per CLAUDE.md, that longer ones may reduce adherence, that imported files count the same, and that of two instructions that contradict each other Claude may pick either. How large the effect is was not measured
+  - evidence: spec:https://code.claude.com/docs/en/memory.md, task:vedia/T-0008
+  - scope: the documentation as of 2026-12-12 / claude-code 2.1.346
 
 ## Implementation
 
