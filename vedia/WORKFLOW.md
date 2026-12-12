@@ -42,6 +42,7 @@ The task records are written only by these commands. The record files cannot be 
 | Start a subtask | The above without `--request`. It becomes a subtask of the innermost open task |
 | End a task | `python3 vedia/vedia.py end --result "result" --comparison "match, mismatch, or inconclusive" --update "W-003, or none (reason)" --evidence "rep:R-0001 and so on, or none"` |
 | Wait for the user | `python3 vedia/vedia.py wait --for "what the user should check"` |
+| Ask about the understanding | `python3 vedia/vedia.py wait --for "..." --understanding "the proposed change to understanding.md, or that it stays as it is"` |
 | See the open tasks | `python3 vedia/vedia.py status` |
 | Check the records | `python3 vedia/vedia.py check` |
 | Check the diff to commit | `python3 vedia/vedia.py review <product>`, or `review .` for vedia itself |
@@ -142,6 +143,12 @@ that differ in when they are loaded:
 - **`recent.md`:** the items of `decisions.md` added, changed, replaced or withdrawn during the open
   top-level task, written by vedia from the changes since `knowledges/` was last committed, and
   emptied when the task ends. It keeps the decisions of the work in progress through a compaction
+
+Since `understanding.md` changes only with the user's agreement, the AI could leave it unused by never
+asking. So whether to ask is not left to the AI: a top-level task in which `decisions.md` or
+`understanding.md` changed cannot end until the AI has shown the user what it proposes for
+`understanding.md` (including that it stays as it is) with `wait --understanding`, after the last of
+those changes, and the user has answered. `understanding.md` can be written only after such an answer.
 
 `CLAUDE.md` imports `understanding.md` and `recent.md`, so both are in full in every session and after
 every compaction. A hook's output reaches the AI only up to 10,000 characters, so nothing that must
@@ -365,7 +372,11 @@ put in their trees.
     counted as the task's actions, and the end of a task names the subagents it used
 17. **Rule changes are asked about first:** the first edit of a rule file in a top-level task is stopped
     once with a reminder to ask the user
-18. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
+18. **The understanding changes only after the user is asked:** a top-level task in which `decisions.md`
+    or `understanding.md` changed cannot end until a proposal for `understanding.md`, recorded with
+    `wait --understanding` after the last of those changes, has been answered by the user. Writing
+    `understanding.md` is refused until then
+19. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
    `Task: T-XXXX` or `Task: none (reason)`. Operations that get around git hooks are refused
 
 Recommended without enforcement: the items in `recommendations` of `knowledges/vedia.json` are shown
@@ -380,7 +391,9 @@ written in ASCII is good English, whether to use `--no-commit`, the quality of o
 in a tool's input counts as observed, without telling whether it was understood), how subagents are
 asked, writes and git operations a subagent makes indirectly through scripts (a world-model change is
 still caught by rule 9, and an unchecked commit by rule 11), whether a share declaration is true,
-whether the user was really asked before a rule changed, and records faked indirectly through scripts.
+whether the user was really asked before a rule changed, whether the user's answer to a proposal for
+`understanding.md` agreed to it, whether a decision made in a discussion was written to `decisions.md`
+at all, and records faked indirectly through scripts.
 
 The entry of the hooks is `vedia/hook.py`, which calls `vedia/vedia.py`. When `vedia.py` is broken and
 does not run, only reading and writing files in `vedia/` is let through, and everything else is refused

@@ -129,6 +129,8 @@ END_USAGE = (
     '--update "IDs of the updated claims (e.g. W-003), or none (reason)" --evidence "evidence (e.g. rep:R-0001), or none"'
 )
 WAIT_USAGE = f'{CLI} wait --for "what the user should check"'
+UNDERSTANDING_USAGE = (f'{CLI} wait --for "whether to change understanding.md as proposed" '
+                       '--understanding "the proposed change to understanding.md, or that it stays as it is"')
 TEMPLATES = {
     UNDERSTANDING: ("# Understanding\n\nWhat every task needs to know about the project: the decisions that hold for all of its work, "
                     "each with what would show it is not kept. Changed only with the user's agreement.\n"),
@@ -238,6 +240,39 @@ def write_recent():
         text += "\n## Replaced or withdrawn\n\n" + "\n".join(gone) + "\n"
     if not RECENT.exists() or RECENT.read_text() != text:
         RECENT.write_text(text)
+
+
+def changed_since_head(path):
+    relative = path.relative_to(KNOWLEDGES).as_posix()
+    tracked = git("ls-files", "--error-unmatch", relative, repo=KNOWLEDGES).returncode == 0
+    return path.exists() and (not tracked or git("diff", "--quiet", "HEAD", "--", relative, repo=KNOWLEDGES).returncode != 0)
+
+
+def understanding_answered(info, top, since=None):
+    """Whether, in the top-level task, the AI proposed what to do with understanding.md after `since`
+    (a file's last change) and the user spoke after that proposal."""
+    last_prompt = load_state()["last_prompt"]
+    for task_id, item in info.items():
+        if task_id.split(".")[0] != top:
+            continue
+        for wait in item["waits"]:
+            asked = datetime.fromisoformat(wait["time"])
+            if (wait.get("understanding") and (since is None or since <= asked)
+                    and last_prompt and asked < datetime.fromisoformat(last_prompt)):
+                return True
+    return False
+
+
+def understanding_problem(info, top):
+    """Why the top-level task cannot end yet: its decisions or the understanding changed, and the user was not asked."""
+    changed = [path for path in (DECISIONS, UNDERSTANDING) if changed_since_head(path)]
+    if not changed:
+        return None
+    since = max(datetime.fromtimestamp(int(path.stat().st_mtime)).astimezone() for path in changed)
+    if understanding_answered(info, top, since):
+        return None
+    return (f"{' and '.join(path.name for path in changed)} changed in this task. Show the user what you propose for "
+            f"understanding.md (or that it stays as it is), record it, and end after the user answers:\n{UNDERSTANDING_USAGE}")
 
 
 def load_state():
@@ -727,7 +762,10 @@ def cmd_wait(args):
     _, _, stack, errors = tasks()
     if errors or not stack:
         return fail("\n".join(errors) or "No task is open")
-    append_event(stack[-1], "wait", None, {"time": now(), "waiting for": args.waiting_for})
+    fields = {"time": now(), "waiting for": args.waiting_for}
+    if args.understanding:
+        fields["understanding"] = args.understanding
+    append_event(stack[-1], "wait", None, fields)
     print(f"Recorded that {stack[-1]} waits for the user. Tell the user what to check, and end the turn")
     return 0
 
@@ -797,6 +835,9 @@ def cmd_end(args):
         # The result may hold what subagents reported, and the record shows it
         fields["subagents"] = agents
     if "." not in task_id:
+        problem = understanding_problem(info, task_id)
+        if problem:
+            return fail(problem)
         uncommitted = uncommitted_changes()
         if uncommitted and not args.no_commit:
             return fail("There are uncommitted changes:\n" + "\n".join(f"- {path}" for path in uncommitted) +
@@ -1097,6 +1138,10 @@ def cmd_pre_tool(_args=None):
                 notices.setdefault(stack[0], now())
             if first:
                 return deny(RULES_NOTICE)
+    if tool in WRITE_TOOLS and UNDERSTANDING.resolve() in targets:
+        _, info, stack, _ = tasks()
+        if not stack or not understanding_answered(info, stack[0]):
+            return deny(f"understanding.md changes only with the user's agreement. Propose the change first:\n{UNDERSTANDING_USAGE}")
     if tool in WRITE_TOOLS and any(within(target, [SHARED]) for target in targets):
         _, info, stack, _ = tasks()
         if not declared_share(info, stack):
@@ -1297,6 +1342,7 @@ def main():
     end.set_defaults(handler=cmd_end)
     wait = commands.add_parser("wait", help="record that the innermost task waits for the user")
     wait.add_argument("--for", dest="waiting_for", required=True)
+    wait.add_argument("--understanding", help="the proposed change to understanding.md, or that it stays as it is")
     wait.set_defaults(handler=cmd_wait)
     new_rep = commands.add_parser("new-rep", help="create a reproduction")
     new_rep.add_argument("name")

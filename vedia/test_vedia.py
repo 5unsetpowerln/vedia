@@ -797,9 +797,70 @@ class DecisionTest(unittest.TestCase):
         self.assertIn("- Dark theme only", decided)
         self.assertNotIn("No mouse", recent)
         self.assertIn("- Keys follow tmux\n  - refuted if: a key differs from tmux", recent.split("## Replaced or withdrawn")[1])
+        time.sleep(1)
+        project.vedia("wait", "--for", "whether to change understanding.md", "--understanding", "it stays as it is")
+        time.sleep(1)
+        project.prompt("fine")
         self.assertEqual(project.end().returncode, 0)
         self.assertNotIn("Dark theme only", self.recent.read_text())
         self.assertEqual(project.git("status", "--porcelain", cwd=project.knowledges).stdout, "")
+
+
+
+class UnderstandingTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+        self.project.start(request="discuss the design")
+
+    def propose(self, text="add that keys follow tmux"):
+        time.sleep(1)
+        return self.project.vedia("wait", "--for", "whether to change understanding.md", "--understanding", text)
+
+    def answer(self):
+        time.sleep(1)
+        self.project.prompt("yes, do it")
+
+    def decide(self, text="- Keys follow tmux\n"):
+        self.project.write("knowledges/decisions.md", "# Decisions\n\n" + text)
+
+    def test_a_task_that_changed_no_decision_is_not_asked(self):
+        self.assertEqual(self.project.end().returncode, 0)
+
+    def test_a_task_that_changed_the_decisions_ends_only_after_the_user_answers_a_proposal(self):
+        project = self.project
+        self.decide()
+        self.assertIn("decisions.md changed in this task", project.end().stderr)
+        self.propose()
+        self.assertIn("decisions.md changed", project.end().stderr)
+        self.answer()
+        self.assertEqual(project.end().returncode, 0)
+        self.assertIn("- understanding: add that keys follow tmux", project.record())
+
+    def test_a_decision_changed_after_the_proposal_needs_a_new_one(self):
+        project = self.project
+        self.decide()
+        self.propose()
+        self.answer()
+        time.sleep(1)
+        self.decide("- Keys follow tmux and screen\n")
+        self.assertIn("decisions.md changed", project.end().stderr)
+        self.propose("add that keys follow tmux and screen")
+        self.answer()
+        self.assertEqual(project.end().returncode, 0)
+
+    def test_the_understanding_is_written_only_after_the_user_answers_a_proposal(self):
+        project = self.project
+        target = str(project.knowledges / "understanding.md")
+        self.assertIn("only with the user's agreement", project.tool("Write", file_path=target))
+        self.propose()
+        self.assertIn("only with the user's agreement", project.tool("Write", file_path=target))
+        self.answer()
+        self.assertIsNone(project.tool("Write", file_path=target))
+
+    def test_an_understanding_changed_without_asking_stops_the_end(self):
+        project = self.project
+        project.write("knowledges/understanding.md", "# Understanding\n\n- The terminal is for keyboard users\n")
+        self.assertIn("understanding.md changed in this task", project.end().stderr)
 
 
 if __name__ == "__main__":
