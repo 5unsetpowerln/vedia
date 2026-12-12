@@ -857,6 +857,15 @@ class UnderstandingTest(unittest.TestCase):
         self.answer()
         self.assertIsNone(project.tool("Write", file_path=target))
 
+    def test_the_understanding_written_after_the_answer_lets_the_task_end(self):
+        project = self.project
+        self.decide()
+        self.propose()
+        self.answer()
+        time.sleep(1)
+        project.write("knowledges/understanding.md", "# Understanding\n\n- Keys follow tmux\n")
+        self.assertEqual(project.end().returncode, 0)
+
     def test_an_understanding_changed_without_asking_stops_the_end(self):
         project = self.project
         project.write("knowledges/understanding.md", "# Understanding\n\n- The terminal is for keyboard users\n")

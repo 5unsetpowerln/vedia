@@ -264,14 +264,19 @@ def understanding_answered(info, top, since=None):
 
 
 def understanding_problem(info, top):
-    """Why the top-level task cannot end yet: its decisions or the understanding changed, and the user was not asked."""
-    changed = [path for path in (DECISIONS, UNDERSTANDING) if changed_since_head(path)]
-    if not changed:
+    """Why the top-level task cannot end yet: its decisions or the understanding changed, and the user was not asked.
+    The understanding is written only after an answer, so its own change needs an answered proposal at any time,
+    while a change of the decisions needs one made after it."""
+    unasked = []
+    if changed_since_head(DECISIONS):
+        since = datetime.fromtimestamp(int(DECISIONS.stat().st_mtime)).astimezone()
+        if not understanding_answered(info, top, since):
+            unasked.append(DECISIONS.name)
+    if changed_since_head(UNDERSTANDING) and not understanding_answered(info, top):
+        unasked.append(UNDERSTANDING.name)
+    if not unasked:
         return None
-    since = max(datetime.fromtimestamp(int(path.stat().st_mtime)).astimezone() for path in changed)
-    if understanding_answered(info, top, since):
-        return None
-    return (f"{' and '.join(path.name for path in changed)} changed in this task. Show the user what you propose for "
+    return (f"{' and '.join(unasked)} changed in this task. Show the user what you propose for "
             f"understanding.md (or that it stays as it is), record it, and end after the user answers:\n{UNDERSTANDING_USAGE}")
 
 

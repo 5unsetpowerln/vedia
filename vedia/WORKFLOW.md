@@ -147,8 +147,9 @@ that differ in when they are loaded:
 Since `understanding.md` changes only with the user's agreement, the AI could leave it unused by never
 asking. So whether to ask is not left to the AI: a top-level task in which `decisions.md` or
 `understanding.md` changed cannot end until the AI has shown the user what it proposes for
-`understanding.md` (including that it stays as it is) with `wait --understanding`, after the last of
-those changes, and the user has answered. `understanding.md` can be written only after such an answer.
+`understanding.md` (including that it stays as it is) with `wait --understanding`, after the last
+change of `decisions.md`, and the user has answered. `understanding.md` can be written only after such
+an answer, and writing it then does not call for another proposal.
 
 `CLAUDE.md` imports `understanding.md` and `recent.md`, so both are in full in every session and after
 every compaction. A hook's output reaches the AI only up to 10,000 characters, so nothing that must
@@ -374,8 +375,8 @@ put in their trees.
     once with a reminder to ask the user
 18. **The understanding changes only after the user is asked:** a top-level task in which `decisions.md`
     or `understanding.md` changed cannot end until a proposal for `understanding.md`, recorded with
-    `wait --understanding` after the last of those changes, has been answered by the user. Writing
-    `understanding.md` is refused until then
+    `wait --understanding` after the last change of `decisions.md`, has been answered by the user.
+    Writing `understanding.md` is refused until then
 19. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
    `Task: T-XXXX` or `Task: none (reason)`. Operations that get around git hooks are refused
 
