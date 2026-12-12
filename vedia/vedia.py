@@ -169,7 +169,8 @@ def git(*args, repo=ROOT, stdin=None):
 
 
 def sh(command):
-    return subprocess.run(command, shell=True, capture_output=True, text=True, check=True).stdout.strip()
+    """Runs a command from the settings at the root of the clone, wherever vedia was called from."""
+    return subprocess.run(command, shell=True, cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
 
 
 def now():
@@ -616,7 +617,7 @@ def cmd_trial(args):
         return fail("Write the hypothesis and the prediction first:\n" + "\n".join(problems))
 
     config = store.config()
-    guards = [Path(path).expanduser() for path in config["trial"]["guard_paths"]]
+    guards = [ROOT / Path(path).expanduser() for path in config["trial"]["guard_paths"]]
     before = guard_state(guards)
     runs = [run_once(directory, config["trial"]) for _ in range(2)]
     reproducible = all(run.returncode == 0 for run in runs) and runs[0].stdout == runs[1].stdout
