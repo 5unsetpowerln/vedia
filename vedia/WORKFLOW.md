@@ -26,9 +26,14 @@ implementation.
   Subtasks run one at a time, so when the next starts, the previous one's update is always in place
 - **Update the understanding in every task:** not all at once at the end. One task's update is the next
   task's premise
-- **Find the harm before the fix:** before proposing a change, name the harm observed without it. When
-  none was observed, say so and leave things as they are. An unchecked assumption taken as the goal
-  (e.g. "shorter is better") only collects reasons for itself
+- **Read the user's words no wider than they were said:** a question is not a decision, and a judgment
+  about one case is not a rule. When the words are abstract, say what is unsettled instead of filling
+  it in
+- **Only stronger evidence changes a judgment:** the user's approval, doubt or displeasure is not
+  evidence. When what was found does not outweigh what the judgment rests on, keep the judgment.
+  Either way, say what was weighed
+- **Propose freely, assert only with evidence:** a proposal needs no evidence, but is presented as a
+  hypothesis. Call something good, true or decided only when there is enough evidence for it
 
 ## Language
 
