@@ -171,6 +171,17 @@ records in `evidence.json` whether the two outputs agree, whether the prediction
 guarded path changed, the hashes of the files, and the versions of the subjects. `evidence.json` is
 written only by `trial`.
 
+### Changing the rules
+
+The rules are every file vedia tracks except the shared knowledge (`shared/`): `vedia/`, `CLAUDE.md`,
+`README.md`, `.claude/`, `vedia.json`, `.gitignore` and `tasks/`. Before changing the rules, the AI
+tells the user what will change and why, and gets their agreement. When the user asks for a change, the
+AI still tells them what it will change.
+
+This is a reminder, not a prohibition: the first time in a top-level task that the AI edits a rule
+file, the hook stops once and reminds it to ask the user. With the agreement, running it again goes
+through.
+
 ### Shared knowledge
 
 `shared/` holds knowledge shared between projects, and only knowledge about one of these themselves:
@@ -308,8 +319,24 @@ put in their trees.
     after that task ended, commands of `vedia.py` but `status` and `check`, writes outside the products,
     and git operations that change the index, refs or remotes are refused. A subagent's calls are not
     counted as the task's actions, and the end of a task names the subagents it used
-17. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
+17. **Rule changes are asked about first:** the first edit of a rule file in a top-level task is stopped
+    once with a reminder to ask the user
+18. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
    `Task: T-XXXX` or `Task: none (reason)`. Operations that get around git hooks are refused
+
+Recommended without enforcement: the items in `recommendations` of `knowledges/vedia.json` are shown
+when a task starts, and nothing stops when they are not followed. They are ways of working the project
+wants thought about whenever a method is chosen. They are not shown at every message, so that an
+unrelated message is not pulled toward them. A task's start also shows the state of each premise and
+the scope it was checked in.
+
+Not enforceable: the quality of hypotheses and predictions, whether a comparison is right, whether an
+update says the right thing, where commits are split, what commit messages say, whether English
+written in ASCII is good English, whether to use `--no-commit`, the quality of observation (a location
+in a tool's input counts as observed, without telling whether it was understood), how subagents are
+asked, writes and git operations a subagent makes indirectly through scripts (a world-model change is
+still caught by rule 9, and an unchecked commit by rule 11), whether a share declaration is true,
+whether the user was really asked before a rule changed, and records faked indirectly through scripts.
 
 The entry of the hooks is `vedia/hook.py`, which calls `vedia/vedia.py`. When `vedia.py` is broken and
 does not run, only reading and writing files in `vedia/` is let through, and everything else is refused

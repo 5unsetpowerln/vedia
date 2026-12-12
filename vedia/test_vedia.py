@@ -527,6 +527,21 @@ class SubagentTest(unittest.TestCase):
         self.assertIn("- subagents: Explore x2", project.record())
 
 
+class RuleTest(unittest.TestCase):
+    def test_changing_the_rules_stops_once_per_request_to_ask_the_user_first(self):
+        project = Project(self)
+        project.start(request="change the rules")
+        rule = str(project.root / "vedia/WORKFLOW.md")
+        self.assertIn("tell the user what will change and why", project.tool("Edit", file_path=rule))
+        self.assertIsNone(project.tool("Edit", file_path=rule))
+        project.start()
+        self.assertIsNone(project.tool("Write", file_path=str(project.root / "tasks/lessons.md")))
+        project.end()
+        project.end()
+        project.start(request="change them again")
+        self.assertIn("tell the user", project.tool("Write", file_path=str(project.root / "CLAUDE.md")))
+
+
 class SharedKnowledgeTest(unittest.TestCase):
     def setUp(self):
         self.project = Project(self)

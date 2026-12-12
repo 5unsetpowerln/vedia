@@ -52,6 +52,14 @@ SHARED_CONDITION = (
     "knowledge of the subject, knowledge that might be reused elsewhere) goes in knowledges/. "
     "It lives in vedia's repository, so it is written in English"
 )
+# The rules are every file vedia tracks except the shared knowledge. Changing them is not forbidden;
+# the AI is reminded to ask the user before it does
+RULES = [ROOT / ".gitignore", ROOT / ".claude", ROOT / "CLAUDE.md", ROOT / "README.md", VEDIA_DIR, BASE_CONFIG, ROOT / "tasks"]
+RULES_NOTICE = (
+    "This changes the rules (vedia/, CLAUDE.md, README.md, .claude/, vedia.json, .gitignore, tasks/). "
+    "Before changing the rules, tell the user what will change and why, and get their agreement. "
+    "When the user asked for it, or already agreed, run it again (inside this top-level task, it will not stop again)"
+)
 SHARE_USAGE = f'python3 vedia/vedia.py share --subject "{"|".join(SHARED_SUBJECTS)}" --reason "what it is knowledge about"'
 # vedia itself and the products share one set of hooks: their commits are made the same way
 COMMIT_HOOKS = VEDIA_DIR / "commit-hooks"
@@ -760,6 +768,7 @@ def cmd_end(args):
     with locked_state() as state:
         state["counts"].pop(task_id, None)
         state["commits"].pop(task_id, None)
+        state.get("rule_notices", {}).pop(task_id, None)
     if "." in task_id:
         print(f"Ended {task_id}; back in {task_id.rsplit('.', 1)[0]}. Draw the next hypothesis from what was just understood, "
               "and start it as a subtask, or end the parent")
@@ -1036,6 +1045,16 @@ def cmd_pre_tool(_args=None):
         return deny(f"evidence.json is not edited directly. {CLI} trial records it")
     if tool in READ_TOOLS and targets and all(within(target, FREE_READ) for target in targets):
         return 0
+    if tool in WRITE_TOOLS and any(within(target, RULES) for target in targets):
+        # Not forbidden: the first time in each top-level task, stop once so the AI asks the user first
+        _, _, stack, _ = tasks()
+        if stack:
+            with locked_state() as state:
+                notices = state.setdefault("rule_notices", {})
+                first = stack[0] not in notices
+                notices.setdefault(stack[0], now())
+            if first:
+                return deny(RULES_NOTICE)
     if tool in WRITE_TOOLS and any(within(target, [SHARED]) for target in targets):
         _, info, stack, _ = tasks()
         if not declared_share(info, stack):
