@@ -12,6 +12,7 @@ from pathlib import Path
 VEDIA_DIR = Path(__file__).resolve().parent
 SECTIONS = "## Role and design\n## Specification\n{claims}## Implementation\n## Exceptions and environments\n## Unknowns\n"
 BASE_CONFIG = {"max_actions_per_task": 3, "commit_trailers": []}
+SHARED_CONFIG = {"versions": {"tool": "echo tool-1"}, "trial": {"env": {}, "guard_paths": []}, "sources": {}}
 CONFIG = {"name": "project", "product_dirs": [], "versions": {"tool": "echo tool-1"},
           "trial": {"env": {}, "guard_paths": []}, "sources": {}, "recommendations": []}
 
@@ -26,6 +27,7 @@ class Project:
         shutil.copytree(VEDIA_DIR, self.root / "vedia", ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(VEDIA_DIR.parent / ".gitignore", self.root / ".gitignore")
         self.write("vedia.json", json.dumps(BASE_CONFIG))
+        self.write("shared/vedia.json", json.dumps(SHARED_CONFIG))
         self.git("init", "-q", "-b", "main")
         self.identify(self.root)
         assert self.vedia("init").returncode == 0
@@ -91,6 +93,12 @@ class Project:
 
     def claims(self, text, name="part.md"):
         self.write(f"knowledges/world-model/{name}", "# Part\n" + SECTIONS.format(claims=text))
+
+    def shared_claims(self, text):
+        self.write("shared/world-model/claude-code.md", "# Claude Code\n" + SECTIONS.format(claims=text))
+
+    def share(self, subject="Claude Code itself"):
+        return self.vedia("share", "--subject", subject, "--reason", "it is how Claude Code's hooks behave")
 
     def observe(self, tool_name, agent_id=None, **tool_input):
         """Send the journal hook what Claude Code sends after a tool call."""
@@ -462,6 +470,99 @@ class CommitTest(unittest.TestCase):
         (self.repo / "CLAUDE.md").unlink()
         project.git("config", "--unset", "core.hooks" + "Path", cwd=self.repo)
         self.assertIn("the git hooks of the product product are off", project.vedia("check").stderr)
+
+
+class SharedKnowledgeTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+
+    def errors(self):
+        return self.project.vedia("check").stderr
+
+    def test_shared_knowledge_is_written_only_after_a_declaration_in_an_open_task(self):
+        project = self.project
+        target = str(project.root / "shared/world-model/claude-code.md")
+        project.start(request="look into Claude Code")
+        refused = project.tool("Write", file_path=target)
+        self.assertIn("Claude Code itself", refused)
+        self.assertIn("merely related", refused)
+        self.assertIn("--subject is one of", project.share(subject="how Python behaves").stderr)
+        project.start()
+        self.assertEqual(project.share().returncode, 0)
+        self.assertIn("- subject: Claude Code itself", project.record())
+        self.assertIsNone(project.tool("Write", file_path=target))
+        project.end()
+        # A declaration holds only while its task is open
+        self.assertIn("declare what it is knowledge about", project.tool("Write", file_path=target))
+
+    def test_shared_knowledge_written_without_a_declaration_cannot_be_committed(self):
+        project = self.project
+        project.start(request="look into Claude Code")
+        project.start()
+        project.shared_claims("- W-001 (hypothesis): hooks also run for subagents\n  - evidence: task:project/T-0001.1\n  - scope: unchecked\n")
+        refused = project.commit_change(".", ["shared"], "docs(shared): say hooks run for subagents")
+        self.assertIn("changed without a declaration", refused.stderr)
+        project.share()
+        self.assertEqual(project.commit_change(".", ["shared"], "docs(shared): say hooks run for subagents").returncode, 0)
+        self.assertEqual(project.end(update="shared:W-001").returncode, 0)
+        self.assertEqual(project.end().returncode, 0)
+
+    def test_shared_claims_are_referred_to_with_a_prefix(self):
+        project = self.project
+        project.claims("- W-001 (hypothesis): the project's claim\n  - evidence: none (a guess)\n  - scope: unchecked\n")
+        project.shared_claims("- W-001 (hypothesis): the shared claim\n  - evidence: none (a guess)\n  - scope: Claude Code 2.1\n")
+        self.assertEqual(self.errors(), "")
+        shown = project.hook("session-start", {}).stdout
+        self.assertIn("- W-001 (hypothesis): the project's claim", shown)
+        self.assertIn("- shared:W-001 (hypothesis): the shared claim", shown)
+        started = project.start(request="look into it", premise="shared:W-001")
+        self.assertIn("shared:W-001 (hypothesis): the shared claim / scope: Claude Code 2.1", started.stdout)
+        self.assertIn("not in the world model", project.start(premise="shared:W-002").stderr)
+
+    def test_shared_claims_name_the_project_of_their_tasks(self):
+        project = self.project
+        project.shared_claims("- W-001 (hypothesis): a shared claim\n  - evidence: task:T-0001\n  - scope: unchecked\n")
+        self.assertIn("names the project of its task", self.errors())
+        # Another project's task cannot be looked up from this clone, so only its form is checked
+        project.shared_claims("- W-001 (hypothesis): a shared claim\n  - evidence: task:other/T-0009.2\n  - scope: unchecked\n")
+        self.assertEqual(self.errors(), "")
+        project.shared_claims("- W-001 (hypothesis): a shared claim\n  - evidence: task:project/T-0009\n  - scope: unchecked\n")
+        self.assertIn("there is no task project/T-0009", self.errors())
+        project.shared_claims("- W-001 (hypothesis): a shared claim\n  - evidence: none (a guess)\n  - scope: unchecked\n")
+        project.commit()
+        project.start(request="check it")
+        project.share()
+        project.shared_claims("- W-001 (hypothesis): a checked shared claim\n  - evidence: task:T-0001\n  - scope: unchecked\n")
+        self.assertIn("Add task:project/T-0001", project.end(update="shared:W-001").stderr)
+        project.shared_claims("- W-001 (hypothesis): a checked shared claim\n  - evidence: task:project/T-0001\n  - scope: unchecked\n")
+        self.assertIn("shared:W-001 of the world model changed since HEAD", project.end().stderr)
+
+    def test_shared_knowledge_holds_only_its_own_kinds_of_files(self):
+        project = self.project
+        project.write("shared/notes.md", "notes\n")
+        project.write("shared/world-model/sub/x.md", "x\n")
+        errors = self.errors()
+        self.assertIn("shared/notes.md: shared/ holds only", errors)
+        self.assertIn("shared/world-model/sub/x.md: shared/ holds only", errors)
+
+    def test_shared_reproductions_are_checked_against_the_shared_settings(self):
+        project = self.project
+        project.start(request="check it")
+        created = project.vedia("new-rep", "--shared", "sample").stdout
+        self.assertIn("shared/reproductions/R-0001-sample", created)
+        self.assertIn("trial shared:R-0001", created)
+        directory = project.root / "shared/reproductions/R-0001-sample"
+        (directory / "hypothesis.md").write_text("- hypothesis: ok is printed\n- fails if: ok is not printed\n")
+        (directory / "expected.txt").write_text("ok\n")
+        (directory / "run.sh").write_text("echo ok\n")
+        self.assertEqual(project.vedia("trial", "shared:R-0001").returncode, 0)
+        project.shared_claims("- W-001 (confirmed): ok is printed\n  - evidence: rep:R-0001\n  - scope: tool-1\n")
+        self.assertEqual(self.errors(), "")
+        # A shared reproduction is checked against the versions in shared/vedia.json, not the project's
+        project.config({**CONFIG, "versions": {"tool": "echo tool-2"}})
+        self.assertEqual(self.errors(), "")
+        project.write("shared/vedia.json", json.dumps({**SHARED_CONFIG, "versions": {"tool": "echo tool-2"}}))
+        self.assertIn("shared:R-0001 ran with", self.errors())
 
 
 class WorldModelTest(unittest.TestCase):

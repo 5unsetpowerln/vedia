@@ -38,6 +38,19 @@ BASE_CONFIG = ROOT / "vedia.json"
 CONFIG = KNOWLEDGES / "vedia.json"
 BASE_KEYS = {"max_actions_per_task", "commit_trailers"}
 KNOWLEDGE_HOOKS = VEDIA_DIR / "githooks"
+# Knowledge shared between projects. vedia tracks it; SHARED_CONDITION says what may go there, declared before writing
+SHARED = ROOT / "shared"
+SHARED_SUBJECTS = ["Claude Code itself", "the AI under these rules", "the rules themselves"]
+SHARED_CONDITION = (
+    "The shared knowledge (shared/) holds only knowledge about one of these themselves: "
+    "(1) Claude Code itself (how its hooks, permissions, modes, tools, subagents and so on behave), "
+    "(2) the AI under these rules (how the AI behaves under them), "
+    "(3) the rules themselves (vedia/'s code and WORKFLOW.md, the hook settings, vedia's layout). "
+    "What is merely related to them (tools, libraries or OS behavior a product or subject uses, the host's environment, "
+    "knowledge of the subject, knowledge that might be reused elsewhere) goes in knowledges/. "
+    "It lives in vedia's repository, so it is written in English"
+)
+SHARE_USAGE = f'python3 vedia/vedia.py share --subject "{"|".join(SHARED_SUBJECTS)}" --reason "what it is knowledge about"'
 # vedia itself and the products share one set of hooks: their commits are made the same way
 COMMIT_HOOKS = VEDIA_DIR / "commit-hooks"
 ROOT_HOOKS = "vedia/commit-hooks"
@@ -71,11 +84,11 @@ RECORD_REFERENCE = re.compile(r"\b(?:T-\d{4}|W-\d{3}|R-\d{4})\b|^Task:", re.M)
 GIT_BYPASS = re.compile(r"\bgit\b[^\n;&|]*(?:--no-verify|core\.hooksPath|\bcommit\b[^\n;&|]*\s-n\b)")
 
 # The commands that write or read the records run outside tasks too
-FREE_COMMANDS = {"start", "end", "wait", "status", "check", "init"}
+FREE_COMMANDS = {"start", "end", "wait", "share", "status", "check", "init"}
 VEDIA_CALL = re.compile(r"(?<![\w-])vedia\.py\b")
 WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
 READ_TOOLS = {"Read", "Grep", "Glob"}
-FREE_READ = [KNOWLEDGES, VEDIA_DIR, ROOT / "CLAUDE.md", ROOT / "tasks", BASE_CONFIG]
+FREE_READ = [KNOWLEDGES, SHARED, VEDIA_DIR, ROOT / "CLAUDE.md", ROOT / "tasks", BASE_CONFIG]
 # Files and directories about the AI, which a product must not hold
 AI_ENTRIES = {"CLAUDE.md", "CLAUDE.local.md", ".claude", ".vedia", "knowledges", "vedia", "tasks", "vedia.json"}
 # Tools that hand work to others rather than observe
@@ -119,6 +132,8 @@ class Store:
 
 
 PROJECT_STORE = Store("", KNOWLEDGES, KNOWLEDGES / "world-model", REPRODUCTIONS, lambda: load_config())
+SHARED_STORE = Store("shared:", ROOT, SHARED / "world-model", SHARED / "reproductions",
+                     lambda: json.loads((SHARED / "vedia.json").read_text()))
 
 
 def git(*args, repo=ROOT, stdin=None):
@@ -289,7 +304,10 @@ def read_world_model(store=PROJECT_STORE, texts=None):
 
 
 def all_claims():
-    return read_world_model(PROJECT_STORE)
+    """The claims of the project's knowledge and of the shared knowledge together."""
+    claims, errors = read_world_model(PROJECT_STORE)
+    shared, shared_errors = read_world_model(SHARED_STORE)
+    return {**claims, **shared}, errors + shared_errors
 
 
 def head_claims(store):
@@ -378,6 +396,8 @@ class Evidence:
         if not match:
             return [f"task:{value} is malformed"]
         name, task_id = match.groups()
+        if name is None and store is SHARED_STORE:
+            return [f"task:{value}: a shared claim names the project of its task (e.g. task:{self.project}/{value})"]
         if name is not None and name != self.project:
             # A task of another project cannot be looked up from this clone. A task is never strong evidence, so only its form is checked
             return []
@@ -472,7 +492,7 @@ def run_once(directory, trial):
 def cmd_new_rep(args):
     if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", args.name):
         return fail("Name it with lowercase letters, digits and hyphens")
-    store = PROJECT_STORE
+    store = SHARED_STORE if args.shared else PROJECT_STORE
     number = max((int(reproduction_id[2:]) for reproduction_id in reproduction_dirs(store)), default=0) + 1
     directory = store.reproductions / f"R-{number:04d}-{args.name}"
     directory.mkdir(parents=True)
@@ -485,7 +505,7 @@ def cmd_new_rep(args):
 
 
 def cmd_trial(args):
-    store = PROJECT_STORE
+    store = SHARED_STORE if args.reproduction.startswith(SHARED_STORE.prefix) else PROJECT_STORE
     directory = reproduction_dirs(store).get(args.reproduction.removeprefix(store.prefix))
     if directory is None:
         return fail(f"There is no reproduction {args.reproduction}")
@@ -541,6 +561,20 @@ def nested_repo_problems(repo, label, hooks_path):
     return problems
 
 
+def shared_problems():
+    """shared/ may hold only vedia.json, world-model documents and reproductions."""
+    problems = []
+    for path in sorted(SHARED.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        parts = path.relative_to(SHARED).parts
+        if (parts == ("vedia.json",) or (parts[0] == "world-model" and len(parts) == 2 and path.suffix == ".md")
+                or (parts[0] == "reproductions" and len(parts) >= 3 and re.match(r"R-\d{4}-", parts[1]))):
+            continue
+        problems.append(f"shared/{'/'.join(parts)}: shared/ holds only vedia.json, world-model documents and reproductions")
+    return problems
+
+
 def product_problems(name):
     repo = ROOT / name
     problems = nested_repo_problems(repo, f"the product {name}", str(COMMIT_HOOKS))
@@ -569,6 +603,7 @@ def check():
         errors.append(f"vedia's git hooks are off. Run {CLI} init")
     errors += nested_repo_problems(KNOWLEDGES, "knowledges/", str(KNOWLEDGE_HOOKS))
     errors += config_problems()
+    errors += shared_problems()
     for name in load_config()["product_dirs"]:
         errors += product_problems(name)
     for claim_id, claim in claims.items():
@@ -672,7 +707,7 @@ def cmd_end(args):
         claim_id for item_id, item in info.items() if item_id.split(".")[0] == top and item["end"]
         for claim_id in CLAIM_REF.findall(item["end"].get("update", ""))
     }
-    before = head_claims(PROJECT_STORE)
+    before = {**head_claims(PROJECT_STORE), **head_claims(SHARED_STORE)}
     undeclared = sorted(claim_id for claim_id, claim in claims.items() if before.get(claim_id) != claim and claim_id not in declared)
     removed = sorted(set(before) - set(claims))
     if undeclared or removed:
@@ -734,6 +769,22 @@ def commit_message(title, request, result, task_ref):
     trailers = load_config()["commit_trailers"]
     lines = [title, "", f"Request: {request}", f"Result: {result}", "", f"Task: {task_ref}"]
     return "\n".join(lines + (["", *trailers] if trailers else [])) + "\n"
+
+
+def cmd_share(args):
+    """Before writing shared knowledge, declare which of the three it is knowledge about. The declaration is recorded."""
+    _, _, stack, errors = tasks()
+    if errors or not stack:
+        return fail("\n".join(errors) or "No task is open")
+    if args.subject not in SHARED_SUBJECTS:
+        return fail(f"--subject is one of: {', '.join(SHARED_SUBJECTS)}. {SHARED_CONDITION}")
+    append_event(stack[-1], "share", None, {"time": now(), "subject": args.subject, "reason": args.reason})
+    print(f"Declared in {stack[-1]} that shared knowledge about {args.subject} will be written. shared/ can be written while this task is open")
+    return 0
+
+
+def declared_share(info, stack):
+    return any(info[task_id]["shares"] for task_id in stack)
 
 
 def cmd_status(_args=None):
@@ -833,6 +884,12 @@ def cmd_commit_pre_commit(_args=None):
     if non_ascii:
         problems.append("Code, comments and documents are written in English. These have non-ASCII characters:\n"
                         + "\n".join(f"- {problem}" for problem in non_ascii))
+    if repo.resolve() == ROOT.resolve():
+        shared = [path for path in git("diff", "--cached", "--name-only", repo=repo).stdout.splitlines() if path.startswith("shared/")]
+        _, info, stack, errors = tasks()
+        if shared and not errors and not declared_share(info, stack):
+            problems.append("The shared knowledge changed without a declaration:\n" + "\n".join(f"- {path}" for path in shared) +
+                            f"\n{SHARED_CONDITION}. If it qualifies, declare it ({SHARE_USAGE}); if not, put it back")
     return fail("\n".join(problems)) if problems else 0
 
 
@@ -934,6 +991,10 @@ def cmd_pre_tool(_args=None):
         return deny(f"evidence.json is not edited directly. {CLI} trial records it")
     if tool in READ_TOOLS and targets and all(within(target, FREE_READ) for target in targets):
         return 0
+    if tool in WRITE_TOOLS and any(within(target, [SHARED]) for target in targets):
+        _, info, stack, _ = tasks()
+        if not declared_share(info, stack):
+            return deny(f"{SHARED_CONDITION}. If it qualifies, declare what it is knowledge about before writing:\n{SHARE_USAGE}")
     _, _, stack, errors = tasks()
     if errors:
         return deny("The task records break the rules. Fix them before working:\n" + "\n".join(errors))
@@ -982,6 +1043,7 @@ def session_lines():
         f"- start a task: {START_USAGE}",
         f"- end a task: {END_USAGE}",
         f"- wait for the user: {WAIT_USAGE}",
+        f"- declare shared knowledge before writing it: {SHARE_USAGE}",
         f"- see the open tasks: {CLI} status",
         "",
         "## Open tasks",
@@ -1099,6 +1161,7 @@ def main():
     wait.set_defaults(handler=cmd_wait)
     new_rep = commands.add_parser("new-rep", help="create a reproduction")
     new_rep.add_argument("name")
+    new_rep.add_argument("--shared", action="store_true", help="make it a reproduction of the shared knowledge (shared/)")
     new_rep.set_defaults(handler=cmd_new_rep)
     trial = commands.add_parser("trial", help="run a reproduction twice and record what it showed")
     trial.add_argument("reproduction")
@@ -1106,6 +1169,10 @@ def main():
     review = commands.add_parser("review", help="show the staged diff of a product (or of vedia itself, .) so it can be committed")
     review.add_argument("repo")
     review.set_defaults(handler=cmd_review)
+    share = commands.add_parser("share", help="declare what shared knowledge is about before writing it")
+    share.add_argument("--subject", required=True)
+    share.add_argument("--reason", required=True)
+    share.set_defaults(handler=cmd_share)
     commit_commit_msg = commands.add_parser("commit-commit-msg")
     commit_commit_msg.add_argument("path")
     commit_commit_msg.set_defaults(handler=cmd_commit_msg_check)

@@ -1,0 +1,10 @@
+{
+  "versions": {
+    "claude": "claude --version"
+  },
+  "trial": {
+    "env": {},
+    "guard_paths": []
+  },
+  "sources": {}
+}

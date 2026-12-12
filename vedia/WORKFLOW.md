@@ -45,7 +45,8 @@ The task records are written only by these commands. The record files cannot be 
 | See the open tasks | `python3 vedia/vedia.py status` |
 | Check the records | `python3 vedia/vedia.py check` |
 | Check the diff to commit | `python3 vedia/vedia.py review <product>`, or `review .` for vedia itself |
-| Create and run a reproduction | `python3 vedia/vedia.py new-rep <name>`, `python3 vedia/vedia.py trial R-0001` |
+| Create and run a reproduction | `python3 vedia/vedia.py new-rep <name>`, `python3 vedia/vedia.py trial R-0001` (for the shared knowledge, `new-rep --shared <name>` and `trial shared:R-0001`) |
+| Declare shared knowledge before writing it | `python3 vedia/vedia.py share --subject "<subject>" --reason "what it is knowledge about"` (the subject is one of the three in Shared knowledge) |
 
 `end` always ends the innermost open task. Ending a top-level task commits `knowledges/`, and is
 refused while vedia itself or a product has uncommitted changes. Only when the user does not want
@@ -95,6 +96,7 @@ records and in the commits of `knowledges/`.
 | World model | `knowledges/world-model/<component>.md` | A systematic understanding of each component of what the work deals with |
 | Task records | `knowledges/tasks/T-XXXX.md` | One file per top-level task. The starts, waits and ends of its tasks are appended in time order |
 | Reproductions | `knowledges/reproductions/R-XXXX-<name>/` | Scripts run twice to see that a result reproduces. Used inside a task when strong evidence is needed |
+| Shared knowledge | `shared/world-model/`, `shared/reproductions/` (in vedia) | Understanding shared between projects. What may go there is in Shared knowledge |
 | Journal | `.vedia/journal/` | Tool calls and their results, recorded automatically with the task open at the time. Not tracked by git |
 
 A top-level task's ID is `T-0001`, its subtasks are `T-0001.1` and `T-0001.2`, and their subtasks
@@ -146,6 +148,29 @@ hypothesis and the prediction are written, runs `run.sh` twice in fresh working 
 records in `evidence.json` whether the two outputs agree, whether the prediction appears, whether a
 guarded path changed, the hashes of the files, and the versions of the subjects. `evidence.json` is
 written only by `trial`.
+
+### Shared knowledge
+
+`shared/` holds knowledge shared between projects, and only knowledge about one of these themselves:
+
+1. **Claude Code itself:** how its hooks, permissions, modes, tools, subagents and so on behave
+2. **The AI under these rules:** how the AI behaves under these rules
+3. **The rules themselves:** the code in `vedia/` and `WORKFLOW.md`, the hook settings, vedia's layout
+
+What is merely related to them does not go there but in `knowledges/`: tools, libraries or OS behavior
+that a product or a subject uses, the host's environment, knowledge of the subject, knowledge that might
+be reused in other projects.
+
+Before writing shared knowledge, run `share` inside a task to declare which of the three it is about and
+why. The declaration is recorded, and `shared/` can be written only while that task is open. A commit
+of `shared/` is refused unless an open task declared it.
+
+- Claims go in `shared/world-model/<component>.md`, in the same form as the project's world model, and
+  are referred to as `shared:W-001` elsewhere. They live in vedia's repository, so they are in English
+- A task cited as evidence names its project, as `task:windows-execution/T-0057.2`. A task of another
+  project cannot be looked up from this clone, so only its form is checked
+- Reproductions are created with `new-rep --shared` in `shared/reproductions/` and run with
+  `trial shared:R-0001`. Their versions and sources are set in `shared/vedia.json`
 
 ### Commits
 
@@ -252,7 +277,11 @@ put in their trees.
 13. **Products stay apart:** `knowledges/` and each product must be an independent repository ignored by
     vedia, with its hooks on, and a product must hold no files about the AI. A top-level task cannot
     end with uncommitted changes in vedia or a product, unless `--no-commit` records why
-14. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
+14. **Shared knowledge is declared first:** while no open task has declared it with `share`, writing to
+    `shared/` is refused with what may go there, and so is committing a change to it
+15. **Shared knowledge keeps its form:** `shared/` may hold only `vedia.json`, world-model documents
+    and reproductions, and a task cited by a shared claim names its project
+16. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
    `Task: T-XXXX` or `Task: none (reason)`. Operations that get around git hooks are refused
 
 The entry of the hooks is `vedia/hook.py`, which calls `vedia/vedia.py`. When `vedia.py` is broken and
