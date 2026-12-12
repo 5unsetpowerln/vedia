@@ -1,0 +1,146 @@
+# Developing through tasks
+
+Through all the work, keep deepening the understanding of what the work deals with (the OS, libraries,
+runtimes, external services, existing code, and so on): its ideas, specifications, design and
+implementation.
+
+## How to think
+
+- **All work is a task:** building a feature, finding a cause, and learning how something works are all
+  tasks that test a hypothesis drawn from what is understood now. Running a command, writing code and
+  reading a log are steps inside a task
+- **The steps of a task:** a task has the five steps below, and a task missing any of them is not done
+  1. State the understanding it relies on
+  2. Make a hypothesis, and write as a prediction what will be observed if it holds
+  3. Do the work (by any means)
+  4. Compare the result with the prediction
+  5. Update the understanding
+- **Tasks follow one another:** the next task's hypothesis comes from the understanding the previous one
+  updated, so how long the chain gets is known only by going. Only the goal and the next task can be
+  decided ahead
+- **Tasks nest:** the work of a task can itself be a chain of subtasks. A question that comes up while
+  building a feature, for example, is examined by subtasks of the building task
+- **Nothing is put off:** a task cannot end until all its subtasks have ended
+- **Only independent subtasks may go in any order:** subtasks whose results do not affect each other may
+  go in any order. When one subtask's result decides the next one's hypothesis, follow that order.
+  Subtasks run one at a time, so when the next starts, the previous one's update is always in place
+- **Update the understanding in every task:** not all at once at the end. One task's update is the next
+  task's premise
+
+## Language
+
+Talk with the user, and write the records in `knowledges/`, in the user's language. Everything
+committed to vedia itself and to products is written in English.
+
+## Commands
+
+The task records are written only by these commands. The record files cannot be edited directly.
+
+| Purpose | Command |
+|---|---|
+| Start a task | `python3 vedia/vedia.py start --request "summary of the request" --title "title" --premise "W-001, W-003, or none" --hypothesis "hypothesis" --prediction "what will be observed if it holds"` |
+| Start a subtask | The above without `--request`. It becomes a subtask of the innermost open task |
+| End a task | `python3 vedia/vedia.py end --result "result" --comparison "match, mismatch, or inconclusive" --update "W-003, or none (reason)" --evidence "rep:R-0001 and so on, or none"` |
+| Wait for the user | `python3 vedia/vedia.py wait --for "what the user should check"` |
+| See the open tasks | `python3 vedia/vedia.py status` |
+| Check the records | `python3 vedia/vedia.py check` |
+
+`end` always ends the innermost open task. Ending a top-level task commits `knowledges/`.
+
+## Order in the conversation
+
+### Requested work
+
+1. [The user] asks for something
+2. [The AI] reads the related world model, and starts a top-level task with `start --request`
+3. [The AI] starts a subtask with `start`, works, compares the result with the prediction, updates the
+   world model, and ends it with `end`, again and again. The next subtask's hypothesis comes from the
+   understanding just updated. When a question comes up on the way, a sub-subtask examines it, and the
+   chain goes on once it has ended
+4. [The AI] ends the top-level task with `end` (the task records are committed to `knowledges/`)
+5. [The AI] reports the result and the deeper understanding
+
+### When the user has to judge
+
+1. [The AI] records with `wait` what it waits for
+2. [The AI] tells the user what to check, and ends the turn
+3. [The user] tells what they found
+4. [The AI] compares with it, updates the understanding, and ends the task with `end`
+
+### Questions and remarks
+
+1. [The user] asks, or points something out
+2. [The AI] answers. When the answer needs work (reading files, running commands), the work starts as a
+   task. Work nobody asked for is not started
+
+A remark about what the work deals with goes into the world model as a hypothesis until it is checked.
+A remark about how the AI works goes into `tasks/lessons.md` as a lesson. Lessons are part of the
+rules, so the AI asks the user before writing one.
+
+### Reporting to the user
+
+Write about the content, without the IDs of claims, tasks and evidence. IDs are used only in the
+records and in the commits of `knowledges/`.
+
+## Records
+
+| Record | Where | What it is for |
+|---|---|---|
+| Task records | `knowledges/tasks/T-XXXX.md` | One file per top-level task. The starts, waits and ends of its tasks are appended in time order |
+
+A top-level task's ID is `T-0001`, its subtasks are `T-0001.1` and `T-0001.2`, and their subtasks
+`T-0001.2.1`: the ID tells where a task sits in the tree.
+
+### Layout
+
+vedia holds only the way of developing (the rules, the code that enforces them, git hooks, hook
+settings, lessons). Each project clones vedia and keeps its knowledge right under the clone in
+`knowledges/`, an independent git repository. vedia's `.gitignore` tracks only vedia's own files and
+ignores everything else whatever its name, so a project's repositories hold none of vedia's files.
+
+```
+<project>/             a clone of vedia
+|-- vedia/             the rules (this document, vedia.py, git hooks)
+|-- CLAUDE.md          reads @vedia/WORKFLOW.md and @knowledges/CLAUDE.md
+|-- vedia.json         vedia's settings
+|-- tasks/lessons.md   lessons
+`-- knowledges/        the project's knowledge (an independent repository)
+    |-- CLAUDE.md      the project's own instructions
+    |-- vedia.json     the project's settings
+    `-- tasks/         task records
+```
+
+## What is enforced
+
+1. **Nesting is kept:** a subtask can start only under the innermost open task, and `end` ends only
+   the innermost task, so a task cannot end before its subtasks
+2. **A task ends only once it is compared and updated:** ending needs a result, a comparison and an
+   update. After a mismatch the update can be none only when the cause was a mistake in the work and a
+   lesson was written after the task started
+3. **Records are only appended to:** existing lines of the task records cannot change
+4. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
+   `Task: T-XXXX` or `Task: none (reason)`
+
+## Settings
+
+vedia's `vedia.json` holds the settings shared by all projects:
+
+```json
+{
+  "max_actions_per_task": 20,
+  "commit_trailers": ["<lines at the end of the commit messages vedia writes>"]
+}
+```
+
+`knowledges/vedia.json` holds only the project's settings:
+
+```json
+{
+  "name": "<the project's name>",
+  "product_dirs": ["<directories of the product repositories>"],
+  "recommendations": ["<shown at every start without stopping anything>"]
+}
+```
+
+For a new project, clone vedia and run `python3 vedia/vedia.py init`. It creates `knowledges/` as a
+git repository with templates when there is none, and turns the git hooks on.

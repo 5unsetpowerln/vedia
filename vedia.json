@@ -1,0 +1,6 @@
+{
+  "max_actions_per_task": 20,
+  "commit_trailers": [
+    "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+  ]
+}
