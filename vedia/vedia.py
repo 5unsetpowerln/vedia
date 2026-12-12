@@ -25,6 +25,7 @@ VEDIA_DIR = Path(__file__).resolve().parent
 ROOT = VEDIA_DIR.parent
 KNOWLEDGES = ROOT / "knowledges"
 TASKS = KNOWLEDGES / "tasks"
+WORLDVIEW = KNOWLEDGES / "worldview.md"
 REPRODUCTIONS = KNOWLEDGES / "reproductions"
 LESSONS = ROOT / "tasks/lessons.md"
 STATE_DIR = ROOT / ".vedia"
@@ -38,6 +39,9 @@ BASE_KEYS = {"max_actions_per_task", "commit_trailers"}
 KNOWLEDGE_HOOKS = VEDIA_DIR / "githooks"
 CLI = "python3 vedia/vedia.py"
 
+WORLD_SECTIONS = ["Role and design", "Specification", "Implementation", "Exceptions and environments", "Unknowns"]
+CLAIM_STATES = {"hypothesis", "confirmed", "refuted"}
+STRONG_KINDS = {"rep", "src", "spec"}
 COMPARISONS = {"match", "mismatch", "inconclusive"}
 START_FIELDS = ["time", "premise", "hypothesis", "prediction"]
 END_FIELDS = ["time", "result", "comparison", "evidence", "update"]
@@ -45,6 +49,14 @@ HYPOTHESIS_FIELDS = ["hypothesis", "fails if"]
 
 FIELD = re.compile(r"^- ([^:\n]+?):[ \t]*(.*)$", re.M)
 EVENT = re.compile(r"^## (start|wait|share|end) (T-\d{4}(?:\.\d+)*)(?:: (.*))?$", re.M)
+CLAIM = re.compile(r"^- (W-\d{3}) \(([^)]*)\): (.+)$")
+CLAIM_LIKE = re.compile(r"^- W-\d+(?:[\s:(]|$)")
+CLAIM_FIELD = re.compile(r"^  - ([^:\n]+?):[ \t]*(.*)$")
+# References are separated by commas, ASCII or ideographic
+EVIDENCE_REF = re.compile(r"\b(rep|src|spec|task|ref):([^\s,\u3001]+)")
+# The task behind a claim: "T-0057.2", or "windows-execution/T-0057.2" for a task of another project
+TASK_REF = re.compile(r"(?:([\w.-]+)/)?(T-\d{4}(?:\.\d+)*)")
+SRC = re.compile(r"^([\w.-]+)@([^:]+):([^#]+)(?:#(.+))?$")
 # A claim of the shared knowledge is written "shared:W-003"
 CLAIM_REF = re.compile(r"(?:shared:)?W-\d{3}\b")
 # A commit to knowledges/ names the top-level task it records
@@ -57,6 +69,8 @@ VEDIA_CALL = re.compile(r"(?<![\w-])vedia\.py\b")
 WRITE_TOOLS = {"Edit", "Write", "NotebookEdit"}
 READ_TOOLS = {"Read", "Grep", "Glob"}
 FREE_READ = [KNOWLEDGES, VEDIA_DIR, ROOT / "CLAUDE.md", ROOT / "tasks", BASE_CONFIG]
+# Tools that hand work to others rather than observe
+DELEGATION_TOOLS = {"Agent", "Workflow"}
 RUNNING_TASK_TYPES = {"subagent", "workflow"}
 # How a background subagent's completion notice starts. Its prompt_id changes when it starts a new turn, so it cannot tell them apart
 TASK_NOTIFICATION = "<task-notification>"
@@ -72,11 +86,13 @@ END_USAGE = (
 )
 WAIT_USAGE = f'{CLI} wait --for "what the user should check"'
 TEMPLATES = {
+    WORLDVIEW: "# Worldview\n\nThe criteria for choosing, and what would refute each.\n\n| Criterion | Refuted if |\n|---|---|\n",
     CONFIG: json.dumps({
         "name": ROOT.name,
         "product_dirs": [],
         "versions": {},
         "trial": {"env": {}, "guard_paths": []},
+        "sources": {},
         "recommendations": [],
     }, indent=2) + "\n",
 }
@@ -129,6 +145,17 @@ def recommendations():
 
 def current_versions(config):
     return {name: sh(command) for name, command in config["versions"].items()}
+
+
+def premise_ranges(premises, claims):
+    """Show the scope each premise was checked in, to compare with the conditions the task relies on."""
+    if not premises:
+        return ""
+    lines = [f"- {claim_id} ({claims[claim_id]['state']}): {claims[claim_id]['text']} / scope: {claims[claim_id]['fields'].get('scope')}"
+             for claim_id in premises]
+    return ("The premises, and the scope each was checked in:\n" + "\n".join(lines) +
+            "\nCompare the conditions this task relies on (where the work happens, where what it makes is used) with the scopes. "
+            "If it relies on a condition outside a scope, first check the claim under that condition in a subtask")
 
 
 def load_state():
@@ -217,6 +244,181 @@ def append_event(task_id, kind, title, fields):
     prefix = "\n" if path.exists() else ""
     with open(path, "a") as record:
         record.write(f"{prefix}{heading}\n{body}")
+
+
+# ---- world model ----
+
+def read_world_model(store=PROJECT_STORE, texts=None):
+    """Read the claims of a store's world model. With texts ({relative path: text}), read those instead of the files."""
+    if texts is None:
+        texts = {path.relative_to(store.base): path.read_text() for path in sorted(store.world_model.glob("*.md"))}
+    claims, errors = {}, []
+    for relative, text in texts.items():
+        lines = text.splitlines()
+        if not lines or not lines[0].startswith("# "):
+            errors.append(f"{relative}: make the first line \"# <component>\"")
+        if [line[3:].strip() for line in lines if line.startswith("## ")] != WORLD_SECTIONS:
+            errors.append(f"{relative}: the headings must be {', '.join(WORLD_SECTIONS)}, in this order")
+        claim = None
+        for line in lines:
+            match = CLAIM.match(line)
+            if match:
+                claim_id = store.prefix + match.group(1)
+                if claim_id in claims:
+                    errors.append(f"{claim_id}: the ID is used twice")
+                claim = claims[claim_id] = {"state": match.group(2), "text": match.group(3), "file": relative, "store": store, "fields": {}}
+                continue
+            if CLAIM_LIKE.match(line):
+                errors.append(f"{relative}: \"{line}\" is not in the form of a claim, \"- W-XXX (state): claim\"")
+            field = CLAIM_FIELD.match(line) if claim else None
+            if field:
+                claim["fields"][field.group(1)] = field.group(2)
+            else:
+                claim = None
+    return claims, errors
+
+
+def all_claims():
+    return read_world_model(PROJECT_STORE)
+
+
+def head_claims(store):
+    """The claims of the store's world model as of the last commit (HEAD) of the repository that tracks it."""
+    if git("rev-parse", "--verify", "-q", "HEAD", repo=store.base).returncode:
+        return {}
+    directory = store.world_model.relative_to(store.base).as_posix()
+    # Without -z, git quotes paths holding non-ASCII characters or spaces, with octal escapes
+    names = git("ls-tree", "-z", "--name-only", "HEAD", f"{directory}/", repo=store.base).stdout.split("\0")
+    return read_world_model(store, {Path(name): git("show", f"HEAD:{name}", repo=store.base).stdout
+                                    for name in names if name.endswith(".md")})[0]
+
+
+def task_ref(store, task_id):
+    """How a claim's evidence refers to this task."""
+    return task_id if store is PROJECT_STORE else f"{load_config()['name']}/{task_id}"
+
+
+def observed_inputs(top_level, since):
+    """The inputs of the tools the AI used itself (not through others) during a top-level task."""
+    inputs = []
+    for path in sorted(JOURNAL.glob("*.jsonl")):
+        for line in path.read_text().splitlines():
+            record = json.loads(line)
+            task = record.get("task") or ""
+            if (record.get("agent_id") or "input" not in record or record["tool"] in DELEGATION_TOOLS
+                    or datetime.fromisoformat(record["time"]) < datetime.fromisoformat(since)):
+                continue
+            if task == top_level or task.startswith(top_level + "."):
+                inputs.append(json.dumps(record["input"], ensure_ascii=False))
+    return inputs
+
+
+def locator(kind, value):
+    """What must appear in a tool's input to say the evidence was observed: a src's path, a rep's ID, a spec's URL."""
+    if kind == "src":
+        match = SRC.match(value)
+        return match.group(3) if match else None
+    return value
+
+
+class Evidence:
+    """Check evidence against the settings and records of the store that holds the claim. Each reference is checked once."""
+
+    def __init__(self, info):
+        self.info = info
+        self.project = load_config().get("name")
+        self.contexts = {}
+        self.cache = {}
+
+    def context(self, store):
+        if store.prefix not in self.contexts:
+            config = store.config()
+            self.contexts[store.prefix] = {"config": config, "versions": current_versions(config),
+                                           "reproductions": reproduction_dirs(store), "revisions": {}}
+        return self.contexts[store.prefix]
+
+    def problems(self, store, kind, value):
+        key = (store.prefix, kind, value)
+        if key not in self.cache:
+            self.cache[key] = getattr(self, f"_{kind}")(store, value)
+        return self.cache[key]
+
+    def _rep(self, store, value):
+        context = self.context(store)
+        directory = context["reproductions"].get(value)
+        if directory is None:
+            return [f"there is no reproduction {store.prefix}{value}"]
+        path = directory / "evidence.json"
+        if not path.exists():
+            return [f"{store.prefix}{value} has not run. Run {CLI} trial {store.prefix}{value}"]
+        record = json.loads(path.read_text())
+        problems = []
+        if record["inputs"] != input_hashes(directory):
+            problems.append(f"the files of {store.prefix}{value} changed after it ran. Run trial again")
+        if record["versions"] != context["versions"]:
+            problems.append(f"{store.prefix}{value} ran with {record['versions']}, and now there is {context['versions']}. Run trial again")
+        if not record["reproducible"]:
+            problems.append(f"{store.prefix}{value} did not reproduce")
+        if not record["guard_unchanged"]:
+            problems.append(f"{store.prefix}{value} changed a guarded path while it ran")
+        return problems
+
+    def _task(self, store, value):
+        match = TASK_REF.fullmatch(value)
+        if not match:
+            return [f"task:{value} is malformed"]
+        name, task_id = match.groups()
+        if name is not None and name != self.project:
+            # A task of another project cannot be looked up from this clone. A task is never strong evidence, so only its form is checked
+            return []
+        # end asks the claim to cite the task being ended, so open tasks count too
+        return [] if task_id in self.info else [f"there is no task {value}"]
+
+    def _src(self, store, value):
+        match = SRC.match(value)
+        if not match:
+            return [f"src:{value} is malformed"]
+        context = self.context(store)
+        name, revision, path, symbol = match.groups()
+        source = context["config"]["sources"].get(name)
+        if source is None:
+            return [f"the source {name} of src:{value} is not in the settings"]
+        repo = ROOT / Path(source["repo"]).expanduser()
+        if git("rev-parse", "--git-dir", repo=repo).returncode:
+            return [f"the repository {repo} of src:{value} does not exist"]
+        if git("cat-file", "-e", f"{revision}:{path}", repo=repo).returncode:
+            return [f"the file of src:{value} is not in revision {revision}"]
+        if symbol and git("grep", "-q", "-w", "-F", symbol, revision, "--", path, repo=repo).returncode:
+            return [f"the symbol {symbol} of src:{value} is not in the file"]
+        if name not in context["revisions"]:
+            context["revisions"][name] = sh(source["current"])
+        current = context["revisions"][name]
+        if current != revision:
+            diff = git("diff", "--quiet", revision, current, "--", path, repo=repo).returncode
+            if diff == 1:
+                return [f"src:{value} changed by the current revision {current}. Read it again and update the evidence"]
+            if diff:
+                return [f"src:{value}: the current revision {current} is not in the repository"]
+        return []
+
+    def _spec(self, store, value):
+        return [] if re.match(r"https?://", value) else [f"spec:{value} is not a URL"]
+
+    _ref = _spec
+
+    def claim_problems(self, claim):
+        """The problems with a claim's evidence, including whether its strong evidence holds."""
+        basis = claim["fields"].get("evidence", "")
+        refs = EVIDENCE_REF.findall(basis)
+        problems = [] if refs or basis.startswith("none") else ["the evidence has no reference. Without one, write none (where it came from)"]
+        strong = False
+        for kind, value in refs:
+            found = self.problems(claim["store"], kind, value)
+            problems += found
+            strong |= kind in STRONG_KINDS and not found
+        if claim["state"] in {"confirmed", "refuted"} and not strong:
+            problems.append(f"a {claim['state']} claim needs valid rep, src or spec evidence")
+        return problems
 
 
 # ---- reproductions ----
@@ -339,9 +541,20 @@ def config_problems():
 
 def check():
     """Return what in the records breaks the rules."""
-    _, _, _, errors = tasks()
+    events, info, _, errors = tasks()
+    claims, world_errors = all_claims()
+    errors += world_errors
+    evidence = Evidence(info)
     errors += nested_repo_problems(KNOWLEDGES, "knowledges/", str(KNOWLEDGE_HOOKS))
     errors += config_problems()
+    for claim_id, claim in claims.items():
+        errors += [f"{claim_id}: \"{name}\" is missing" for name in ("evidence", "scope") if not claim["fields"].get(name)]
+        if claim["state"] not in CLAIM_STATES:
+            errors.append(f"{claim_id}: the state \"{claim['state']}\" is not one of {', '.join(sorted(CLAIM_STATES))}")
+        errors += [f"{claim_id}: {problem}" for problem in evidence.claim_problems(claim)]
+    errors += [f"{event['id']}: the premise {claim_id} is not in the world model"
+               for event in events if event["kind"] == "start"
+               for claim_id in CLAIM_REF.findall(event["fields"].get("premise", "")) if claim_id not in claims]
     if git("rev-parse", "--verify", "-q", "HEAD", repo=KNOWLEDGES).returncode == 0:
         diff = git("diff", "HEAD", "--unified=0", "--", "tasks", repo=KNOWLEDGES).stdout.splitlines()
         if any(line.startswith("-") and not line.startswith("---") for line in diff):
@@ -360,9 +573,20 @@ def cmd_start(args):
                     "For part of the current request, start a subtask without --request")
     if not stack and not args.request:
         return fail("No task is open, so this is a top-level task. Give --request, a summary of the user's request")
+    claims, _ = all_claims()
     premise = single_line(args.premise)
-    if not CLAIM_REF.findall(premise) and not premise.startswith("none"):
+    premises = CLAIM_REF.findall(premise)
+    if not premises and not premise.startswith("none"):
         return fail("--premise takes the IDs of world-model claims (e.g. W-001, W-003), or none")
+    missing = [claim_id for claim_id in premises if claim_id not in claims]
+    if missing:
+        return fail(f"The premise {', '.join(missing)} is not in the world model")
+    evidence = Evidence(info)
+    stale = {claim_id: evidence.claim_problems(claims[claim_id]) for claim_id in premises if claims[claim_id]["state"] != "hypothesis"}
+    stale = {claim_id: problems for claim_id, problems in stale.items() if problems}
+    if stale:
+        details = "\n".join(f"- {claim_id}: {'; '.join(problems)}" for claim_id, problems in stale.items())
+        return fail(f"A claim whose evidence no longer holds cannot be a premise. Check the claim again in a task first:\n{details}")
     if stack:
         task_id = f"{stack[-1]}.{info[stack[-1]]['children'] + 1}"
     else:
@@ -372,7 +596,7 @@ def cmd_start(args):
         fields["request"] = args.request
     fields.update({"premise": premise, "hypothesis": args.hypothesis, "prediction": args.prediction})
     append_event(task_id, "start", single_line(args.title), fields)
-    blocks = [block for block in (recommendations(),) if block]
+    blocks = [block for block in (premise_ranges(list(dict.fromkeys(premises)), claims), recommendations()) if block]
     print(f"Started {task_id}. When the work is done, compare the result with the prediction, update what is understood, and end it:\n"
           f"{END_USAGE}" + "".join(f"\n{block}" for block in blocks))
     return 0
@@ -407,6 +631,37 @@ def cmd_end(args):
         started = datetime.fromisoformat(info[task_id]["start"]["time"])
         if not LESSONS.exists() or datetime.fromtimestamp(LESSONS.stat().st_mtime).astimezone() < started:
             return fail("To call it a mistake in the work, write a lesson in tasks/lessons.md after this task started")
+    claims, _ = all_claims()
+    for claim_id in updated:
+        if claim_id not in claims:
+            return fail(f"The updated claim {claim_id} is not in the world model")
+        reference = task_ref(claims[claim_id]["store"], task_id)
+        if f"task:{reference}" not in claims[claim_id]["fields"].get("evidence", ""):
+            return fail(f"Add task:{reference} to the evidence of {claim_id}, so it shows which task updated it")
+    top = task_id.split(".")[0]
+    # Whoever rewrote the world model, and however, every change is owned as an update of some task
+    declared = set(updated) | {
+        claim_id for item_id, item in info.items() if item_id.split(".")[0] == top and item["end"]
+        for claim_id in CLAIM_REF.findall(item["end"].get("update", ""))
+    }
+    before = head_claims(PROJECT_STORE)
+    undeclared = sorted(claim_id for claim_id, claim in claims.items() if before.get(claim_id) != claim and claim_id not in declared)
+    removed = sorted(set(before) - set(claims))
+    if undeclared or removed:
+        return fail("\n".join(
+            ([f"{', '.join(undeclared)} of the world model changed since HEAD, but no task of this request lists it as updated. "
+              "Check it yourself and list it in --update, or put it back"] if undeclared else []) +
+            ([f"{', '.join(removed)} of the world model was removed. Do not remove claims; make them refuted"] if removed else [])))
+    inputs = observed_inputs(top, info[top]["start"]["time"])
+    for claim_id in updated:
+        claim = claims[claim_id]
+        strong = [(kind, value) for kind, value in EVIDENCE_REF.findall(claim["fields"].get("evidence", "")) if kind in STRONG_KINDS]
+        # Without any strong evidence, check() reports it below
+        if claim["state"] not in {"confirmed", "refuted"} or not strong:
+            continue
+        if not any((found := locator(kind, value)) and any(found in text for text in inputs) for kind, value in strong):
+            return fail(f"To make {claim_id} {claim['state']}, observe at least one of its rep, src or spec evidence yourself in this request. "
+                        "A subagent's report, or evidence only named in instructions, does not count. Open the file, the reproduction or the URL yourself")
     problems = check()
     if problems:
         return fail("The records break the rules, so the task cannot end:\n" + "\n".join(problems))
@@ -464,7 +719,7 @@ def cmd_init(_args=None):
     if not independent(KNOWLEDGES):
         KNOWLEDGES.mkdir(exist_ok=True)
         git("init", "-q", repo=KNOWLEDGES)
-    for directory in (TASKS, REPRODUCTIONS):
+    for directory in (TASKS, PROJECT_STORE.world_model, REPRODUCTIONS):
         directory.mkdir(parents=True, exist_ok=True)
     for path, content in TEMPLATES.items():
         if not path.exists():
@@ -578,7 +833,17 @@ def session_lines():
         "",
         "## Open tasks",
         *([f"- {task_id} {info[task_id]['title']}" for task_id in stack] or ["- none"]),
+        "",
+        WORLDVIEW.read_text().strip() if WORLDVIEW.exists() else "",
+        "",
+        "# Claims of the world model",
+        "",
     ]
+    claims, _ = all_claims()
+    for path in sorted({claim["file"] for claim in claims.values()}):
+        lines.append(f"## {path}")
+        lines += [f"- {claim_id} ({claim['state']}): {claim['text']} / scope: {claim['fields'].get('scope')}"
+                  for claim_id, claim in claims.items() if claim["file"] == path]
     return lines
 
 

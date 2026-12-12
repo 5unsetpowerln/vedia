@@ -10,9 +10,10 @@ import unittest
 from pathlib import Path
 
 VEDIA_DIR = Path(__file__).resolve().parent
+SECTIONS = "## Role and design\n## Specification\n{claims}## Implementation\n## Exceptions and environments\n## Unknowns\n"
 BASE_CONFIG = {"max_actions_per_task": 3, "commit_trailers": []}
 CONFIG = {"name": "project", "product_dirs": [], "versions": {"tool": "echo tool-1"},
-          "trial": {"env": {}, "guard_paths": []}, "recommendations": []}
+          "trial": {"env": {}, "guard_paths": []}, "sources": {}, "recommendations": []}
 
 
 class Project:
@@ -62,6 +63,31 @@ class Project:
 
     def record(self, top="T-0001"):
         return (self.knowledges / "tasks" / f"{top}.md").read_text()
+
+    def config(self, config):
+        self.write("knowledges/vedia.json", json.dumps(config))
+
+    def claims(self, text, name="part.md"):
+        self.write(f"knowledges/world-model/{name}", "# Part\n" + SECTIONS.format(claims=text))
+
+    def observe(self, tool_name, agent_id=None, **tool_input):
+        """Send the journal hook what Claude Code sends after a tool call."""
+        payload = {"hook_event_name": "PostToolUse", "tool_name": tool_name, "tool_input": tool_input, "tool_response": {}}
+        return self.hook("journal", {**payload, **({"agent_id": agent_id} if agent_id else {})})
+
+    def source(self, versions):
+        """A git repository with one tagged commit per version ({tag: {file: text}})."""
+        source = self.root / "source"
+        source.mkdir()
+        self.git("init", "-q", cwd=source)
+        self.identify(source)
+        for tag, files in versions.items():
+            for name, text in files.items():
+                (source / name).write_text(text)
+            self.git("add", "-A", cwd=source)
+            self.git("commit", "-q", "-m", tag, cwd=source)
+            self.git("tag", tag, cwd=source)
+        return source
 
     def reproduction(self, script="echo ok", expected="ok"):
         directory = self.root / self.vedia("new-rep", "sample").stdout.split()[0]
@@ -310,6 +336,131 @@ class ReproductionTest(unittest.TestCase):
         project = self.project
         directory = project.reproduction()
         self.assertIn("not edited directly", project.tool("Write", file_path=str(directory / "evidence.json")))
+
+
+
+class WorldModelTest(unittest.TestCase):
+    def setUp(self):
+        self.project = Project(self)
+
+    def errors(self):
+        return self.project.vedia("check").stderr
+
+    def test_a_world_model_document_has_a_fixed_structure(self):
+        self.project.write("knowledges/world-model/part.md", "# Part\n## Specification\n- W-1 a claim\n")
+        errors = self.errors()
+        self.assertIn("the headings must be Role and design, Specification", errors)
+        self.assertIn("not in the form of a claim", errors)
+
+    def test_prose_that_mentions_a_claim_is_not_a_claim(self):
+        self.project.claims("- W-001 (hypothesis): it works\n  - evidence: none (a guess)\n  - scope: unchecked\n"
+                            "- It failed under the conditions of W-001\n")
+        self.assertEqual(self.errors(), "")
+
+    def test_a_confirmed_claim_needs_strong_evidence(self):
+        self.project.claims("- W-001 (confirmed): it works\n  - evidence: ref:https://example.com/blog\n  - scope: tool-1\n")
+        self.assertIn("needs valid rep, src or spec evidence", self.errors())
+        self.project.claims("- W-001 (confirmed): it works\n  - evidence: spec:https://example.com/spec\n  - scope: tool-1\n")
+        self.assertEqual(self.errors(), "")
+
+    def test_reproduction_evidence_holds_only_while_it_reproduces_from_the_same_files(self):
+        project = self.project
+        project.start(request="check it")
+        directory = project.reproduction()
+        project.vedia("trial", "R-0001")
+        project.claims("- W-001 (confirmed): ok is printed\n  - evidence: rep:R-0001\n  - scope: tool-1\n")
+        self.assertEqual(self.errors(), "")
+        (directory / "run.sh").write_text("echo ok; echo more\n")
+        self.assertIn("changed after it ran", self.errors())
+        (directory / "run.sh").write_text("echo $RANDOM$RANDOM$RANDOM\n")
+        project.vedia("trial", "R-0001")
+        self.assertIn("did not reproduce", self.errors())
+
+    def test_source_evidence_holds_until_the_cited_file_changes(self):
+        project = self.project
+        source = project.source({"v1": {"a.c": "int load_module(void);\n"}, "v2": {"b.c": "x\n"}, "v3": {"a.c": "int other(void);\n"}})
+
+        def current(revision):
+            project.config({**CONFIG, "sources": {"lib": {"repo": str(source), "current": f"echo {revision}"}}})
+
+        current("v1")
+        project.claims("- W-001 (confirmed): load_module loads it\n  - evidence: src:lib@v1:a.c#load_module\n  - scope: lib v1\n")
+        self.assertEqual(self.errors(), "")
+        current("v2")
+        self.assertEqual(self.errors(), "")
+        current("v3")
+        self.assertIn("changed by the current revision v3", self.errors())
+        current("v1")
+        project.claims("- W-001 (confirmed): it loads\n  - evidence: src:lib@v1:a.c#missing, src:lib@v1:none.c\n  - scope: lib v1\n")
+        errors = self.errors()
+        self.assertIn("the symbol missing of src:lib@v1:a.c#missing is not in the file", errors)
+        self.assertIn("is not in revision v1", errors)
+
+    def test_a_premise_must_exist_and_its_evidence_must_still_hold(self):
+        project = self.project
+        self.assertIn("not in the world model", project.start(request="build it", premise="W-009").stderr)
+        project.start(request="check it")
+        project.reproduction()
+        project.vedia("trial", "R-0001")
+        project.observe("Bash", command="python3 vedia/vedia.py trial R-0001")
+        project.claims("- W-001 (confirmed): ok is printed\n  - evidence: rep:R-0001, task:T-0001\n  - scope: tool-1\n")
+        self.assertEqual(project.end(update="W-001").returncode, 0)
+        started = project.start(request="use it", premise="W-001")
+        self.assertIn("scope: tool-1", started.stdout)
+        project.end()
+        project.config({**CONFIG, "versions": {"tool": "echo tool-2"}})
+        self.assertIn("evidence no longer holds", project.start(request="use it again", premise="W-001").stderr)
+
+    def test_an_updated_claim_cites_the_task_that_updated_it(self):
+        project = self.project
+        project.claims("- W-001 (hypothesis): it works\n  - evidence: none (a guess)\n  - scope: unchecked\n")
+        project.commit()
+        project.start(request="check it")
+        project.claims("- W-001 (hypothesis): it works fast\n  - evidence: none (a guess)\n  - scope: unchecked\n")
+        self.assertIn("Add task:T-0001 to the evidence of W-001", project.end(update="W-001").stderr)
+
+    def test_every_change_to_the_world_model_must_be_declared(self):
+        project = self.project
+        project.claims("- W-001 (hypothesis): it works\n  - evidence: none (a guess)\n  - scope: unchecked\n")
+        project.commit()
+        project.start(request="build it")
+        project.start()
+        # Even when someone else rewrote it, the task cannot end until the change is owned
+        project.claims("- W-001 (hypothesis): it works fast\n  - evidence: task:T-0001.1\n  - scope: unchecked\n")
+        self.assertIn("W-001 of the world model changed since HEAD", project.end().stderr)
+        self.assertEqual(project.end(update="W-001").returncode, 0)
+        # A change declared by a subtask counts as declared when the parent ends
+        self.assertEqual(project.end().returncode, 0)
+        project.start(request="tidy it")
+        project.claims("")
+        self.assertIn("W-001 of the world model was removed", project.end().stderr)
+
+    def test_unchanged_claims_in_a_file_with_a_non_ascii_name_need_no_declaration(self):
+        project = self.project
+        project.claims("- W-001 (hypothesis): it works\n  - evidence: none (a guess)\n  - scope: unchecked\n", name="\u90e8\u54c1.md")
+        project.commit()
+        project.start(request="use it")
+        self.assertEqual(project.end().returncode, 0)
+
+    def test_confirming_a_claim_needs_the_ais_own_observation_of_its_evidence(self):
+        project = self.project
+        source = project.source({"v1": {"load.c": "int load_module(void);\n"}})
+        project.config({**CONFIG, "sources": {"lib": {"repo": str(source), "current": "echo v1"}}})
+        project.claims("- W-001 (confirmed): load_module loads it\n  - evidence: src:lib@v1:load.c#load_module, task:T-0001\n  - scope: lib\n")
+        project.start(request="check it")
+        # What a subagent read, or what an instruction only names, is not the AI's own observation
+        project.observe("Read", agent_id="a1", file_path=str(source / "load.c"))
+        project.observe("Agent", prompt="read load_module in source/load.c and report")
+        self.assertIn("observe at least one", project.end(update="W-001").stderr)
+        project.observe("Bash", command="git -C source show v1:load.c")
+        self.assertEqual(project.end(update="W-001").returncode, 0)
+
+    def test_a_session_starts_with_the_worldview_and_the_claims(self):
+        project = self.project
+        project.claims("- W-001 (hypothesis): it works\n  - evidence: none (a guess)\n  - scope: unchecked\n")
+        shown = project.hook("session-start", {}).stdout
+        self.assertIn("# Worldview", shown)
+        self.assertIn("- W-001 (hypothesis): it works / scope: unchecked", shown)
 
 
 if __name__ == "__main__":

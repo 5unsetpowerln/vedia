@@ -87,12 +87,52 @@ records and in the commits of `knowledges/`.
 
 | Record | Where | What it is for |
 |---|---|---|
+| Worldview | `knowledges/worldview.md` | The criteria for choosing, and what would refute each |
+| World model | `knowledges/world-model/<component>.md` | A systematic understanding of each component of what the work deals with |
 | Task records | `knowledges/tasks/T-XXXX.md` | One file per top-level task. The starts, waits and ends of its tasks are appended in time order |
 | Reproductions | `knowledges/reproductions/R-XXXX-<name>/` | Scripts run twice to see that a result reproduces. Used inside a task when strong evidence is needed |
 | Journal | `.vedia/journal/` | Tool calls and their results, recorded automatically with the task open at the time. Not tracked by git |
 
 A top-level task's ID is `T-0001`, its subtasks are `T-0001.1` and `T-0001.2`, and their subtasks
 `T-0001.2.1`: the ID tells where a task sits in the tree.
+
+### World model
+
+One document per component, with these headings in this order. Explain in prose how the claims relate
+and why, so the document predicts what an unchecked case will do.
+
+```markdown
+# <component>
+## Role and design
+## Specification
+## Implementation
+## Exceptions and environments
+## Unknowns
+```
+
+A claim is written like this:
+
+```markdown
+- W-001 (confirmed): the claim
+  - evidence: rep:R-0001, src:lib@v1.2:src/load.c#load_module, task:T-0003.2
+  - scope: lib v1.2 / x86_64
+```
+
+- The state is `hypothesis`, `confirmed` or `refuted`
+- A hypothesis with nothing to refer to has `evidence: none (where it came from)`
+- The scope holds the versions and conditions the claim was checked under
+- A refuted claim is not removed; its state becomes `refuted`
+- A task that updates a claim adds `task:<its ID>` to the evidence
+
+### Evidence
+
+| Kind | Written as | Meaning | Can confirm |
+|---|---|---|---|
+| rep | `rep:R-0001` | A reproduction that ran twice with the same output | yes |
+| src | `src:<source>@<revision>:<path>#<symbol>` | Source code at a revision | yes |
+| spec | `spec:<URL>` | An official specification or document | yes |
+| task | `task:T-0003.2` | What one task observed once, including a person's judgment | no |
+| ref | `ref:<URL>` | Someone else's information (blogs, forums, an AI's answer) | no |
 
 ### Reproductions
 
@@ -135,12 +175,25 @@ ignores everything else whatever its name, so a project's repositories hold none
    update. After a mismatch the update can be none only when the cause was a mistake in the work and a
    lesson was written after the task started
 5. **Records are only appended to:** existing lines of the task records cannot change
-6. **No turn ends with work left behind:** when a turn ends, the only open task allowed is the
+6. **Old understanding is not relied on:** a task cannot start on a confirmed or refuted claim whose
+   evidence no longer holds (the subject's version or the cited source changed). The claim is checked
+   again in a task first. When a task starts, its premises are shown with the scope they were checked
+   in, so a task that relies on conditions outside that scope checks them first in a subtask
+7. **Confirmed means strong evidence:** a confirmed or refuted claim needs valid `rep`, `src` or `spec`
+   evidence, and a claim a task updates must cite that task
+8. **Confirmed means the AI's own observation:** to make a claim confirmed or refuted, where at least one
+   of its `rep`, `src` or `spec` evidence lives (a path, an ID, a URL) must appear in the input of a tool
+   the AI itself used during the same top-level task. Tools that hand work to others (Agent, Workflow)
+   and subagents' calls do not count. The journal decides
+9. **Every change to the world model is owned:** a top-level task cannot end while a claim added or
+   changed since HEAD is not listed in the `--update` of one of its tasks, or while a claim was removed,
+   whoever changed it and however
+10. **No turn ends with work left behind:** when a turn ends, the only open task allowed is the
    innermost one that recorded a wait after the user's last message. A running subagent resumes the
    turn with its completion notice, so the turn may end while one runs; that notice (a message starting
    with `<task-notification>`) does not count as the user's. The record of a top-level task must be
    committed to `knowledges/`
-7. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
+11. **Every knowledges commit names its task:** a commit message of `knowledges/` needs
    `Task: T-XXXX` or `Task: none (reason)`. Operations that get around git hooks are refused
 
 The entry of the hooks is `vedia/hook.py`, which calls `vedia/vedia.py`. When `vedia.py` is broken and
@@ -169,6 +222,7 @@ vedia's `vedia.json` holds the settings shared by all projects:
     "env": {"<environment variable>": "<value; {work} is the working directory>"},
     "guard_paths": ["<paths a reproduction must not change while it runs>"]
   },
+  "sources": {"<source>": {"repo": "<path of its git repository>", "current": "<command that prints its current revision>"}},
   "recommendations": ["<shown at every start without stopping anything>"]
 }
 ```
