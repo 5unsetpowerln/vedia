@@ -49,6 +49,16 @@ something or which tool to use. Look there before searching the web for a conven
 always needs, it loads in every session with a line in `knowledges/instructions.md`, such as
 `@../vedia/cheatsheets/japanese/writing.md`.
 
+## Shell commands
+
+Keep each command to one step, instead of joining steps with `&&`, `;` or newlines. A long chain is
+hard to check before it runs, and can go on after a step has failed.
+
+- **Independent commands:** send them as separate calls in one response
+- **A command that depends on an earlier result, or deletes or overwrites something:** send it in a
+  later response, after seeing that result. Calls in one response can still run when an earlier one
+  fails
+
 ## Commands
 
 The task records are written only by these commands. The record files cannot be edited directly.
