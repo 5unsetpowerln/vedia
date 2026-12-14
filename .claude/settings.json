@@ -1,5 +1,6 @@
 {
   "claudeMdExcludes": ["**/.claude/CLAUDE.md"],
+  "attribution": {"sessionUrl": false},
   "permissions": {
     "deny": [
       "Edit(knowledges/tasks/**)",
