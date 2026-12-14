@@ -11,6 +11,8 @@ from pathlib import Path
 
 VEDIA_DIR = Path(__file__).resolve().parent
 SECTIONS = "## Role and design\n## Specification\n{claims}## Implementation\n## Exceptions and environments\n## Unknowns\n"
+CO_AUTHOR = "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+SESSION = "Claude-Session: https://claude.ai/code/session_0123"
 BASE_CONFIG = {"max_actions_per_task": 3, "commit_trailers": []}
 SHARED_CONFIG = {"versions": {"tool": "echo tool-1"}, "trial": {"env": {}, "guard_paths": []}, "sources": {}}
 CONFIG = {"name": "project", "product_dirs": [], "versions": {"tool": "echo tool-1"},
@@ -82,8 +84,9 @@ class Project:
         assert self.vedia("init").returncode == 0
         return repo
 
-    def commit_change(self, repo, paths, message="fix(app): print the name", review=True, amend=False):
-        """Stage paths, check the diff with review, and commit through the hooks."""
+    def commit_change(self, repo, paths, subject="fix(app): print the name", review=True, amend=False, message=None):
+        """Stage paths, check the diff with review, and commit through the hooks. A message replaces the whole one made from the subject."""
+        message = message or f"{subject}\n\nThe body.\n\n{CO_AUTHOR}"
         cwd = self.root / repo
         self.git("add", *paths, cwd=cwd)
         if review:
@@ -240,6 +243,10 @@ class TaskTest(unittest.TestCase):
         rejected = subprocess.run(["git", "-C", str(project.knowledges), "commit", "-q", "-m", "note"], capture_output=True, text=True)
         self.assertNotEqual(rejected.returncode, 0)
         self.assertIn("Task: T-XXXX", rejected.stderr)
+        with_session = subprocess.run(["git", "-C", str(project.knowledges), "commit", "-q", "-m", f"note\n\nTask: none (a test)\n\n{CO_AUTHOR}\n{SESSION}"],
+                                      capture_output=True, text=True)
+        self.assertNotEqual(with_session.returncode, 0)
+        self.assertIn(f"Leave this out of the commit message: {SESSION}", with_session.stderr)
         project.git("commit", "-q", "-m", "note\n\nTask: none (a test)", cwd=project.knowledges)
 
     def test_project_settings_must_not_hold_vedias_settings(self):
@@ -463,8 +470,46 @@ class CommitTest(unittest.TestCase):
         self.change("print('\u540d\u524d')\n")
         self.assertIn("app.py:1", project.commit_change("product", ["app.py"]).stderr)
         self.change()
-        for message in ("print the name", "fix(app): \u540d\u524d", "fix(app): print the name for T-0001"):
-            self.assertIn("breaks the rules", project.commit_change("product", ["app.py"], message).stderr, message)
+        for subject in ("fix(app): \u540d\u524d", "fix(app): print the name for T-0001"):
+            self.assertIn("breaks the rules", project.commit_change("product", ["app.py"], subject).stderr, subject)
+
+    def test_a_commit_message_has_one_form(self):
+        project = self.project
+        project.start(request="build it")
+        self.change()
+        subject, body = "fix(app): print the name", "The name was missing. It is now in its\nplace: the first line."
+        refused = {
+            "Make the subject": [
+                f"{first}\n\n{body}\n\n{CO_AUTHOR}"
+                for first in ("print the name", "fix(app): Print the name", "fix(app): print the name.", f"{subject}\nand more")
+            ],
+            "Say in a body": [subject, f"{subject}\n{body}", f"{subject}\n\n{CO_AUTHOR}"],
+            "End with a paragraph of one line": [
+                f"{subject}\n\n{body}",
+                f"{subject}\n\n{body}\n{CO_AUTHOR}",
+                f"{subject}\n\n{body}\n\n{CO_AUTHOR}\n{CO_AUTHOR}",
+                f"{subject}\n\n{body}\n\n{CO_AUTHOR}\n\n{CO_AUTHOR}",
+                f"{subject}\n\n{body}\n\nCo-Authored-By: Someone <someone@example.com>",
+            ],
+            "Leave this out: Claude-Session: https": [
+                f"{subject}\n\n{body}\n\n{CO_AUTHOR}\n{SESSION}",
+                f"{subject}\n\n{body}\n\n{SESSION}\n{CO_AUTHOR}",
+                f"{subject}\n\n{body}\n\n{SESSION}\n\n{CO_AUTHOR}",
+                f"{subject}\n\n{body}\n\n{CO_AUTHOR}\n\n{SESSION}",
+            ],
+            "Leave this out: https://claude.ai/": [
+                f"{subject}\n\n{body} See https://claude.ai/code/session_0123\n\n{CO_AUTHOR}",
+                f"{subject}\n\n{body}\n# {SESSION}\n\n{CO_AUTHOR}",
+            ],
+        }
+        for reason, messages in refused.items():
+            for message in messages:
+                with self.subTest(reason=reason, message=message):
+                    result = project.commit_change("product", ["app.py"], message=message)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(reason, result.stderr)
+        other_model = CO_AUTHOR.replace("Opus 5.5", "Haiku 5.5")
+        self.assertEqual(project.commit_change("product", ["app.py"], message=f"{subject}\n\n{body}\n\n{other_model}").returncode, 0)
 
     def test_only_a_task_without_subtasks_commits(self):
         project = self.project

@@ -92,7 +92,11 @@ SRC = re.compile(r"^([\w.-]+)@([^:]+):([^#]+)(?:#(.+))?$")
 CLAIM_REF = re.compile(r"(?:shared:)?W-\d{3}\b")
 # A commit to knowledges/ names the top-level task it records
 TRAILER = re.compile(r"^Task: (T-\d{4}|none \(.+\))$", re.M)
-COMMIT_SUBJECT = re.compile(r"(feat|fix|docs|test|refactor|build|ci|chore|perf|style|revert)(\([a-z0-9][a-z0-9,._/-]*\))?!?: \S")
+COMMIT_SUBJECT = re.compile(r"(feat|fix|docs|test|refactor|build|ci|chore|perf|style|revert)(\([a-z0-9][a-z0-9,._/-]*\))?!?: [^A-Z\s].*[^.\s]")
+CO_AUTHOR = re.compile(r"Co-Authored-By: Claude[^<>\n]* <noreply@anthropic\.com>")
+# What tools ask the AI to add to a message, such as the URL of its session. A body line may wrap into "place: ...",
+# so only a capitalized, hyphenated name counts as a line of its own kind
+ADDED_LINE = re.compile(r"^(?!Co-Authored-By: )[A-Z][A-Za-z]*(?:-[A-Za-z]+)+: .*|https?://claude\.ai/\S*", re.M)
 # The history of vedia and of products keeps nothing that points into the records
 RECORD_REFERENCE = re.compile(r"\b(?:T-\d{4}|W-\d{3}|R-\d{4})\b|^Task:", re.M)
 GIT_BYPASS = re.compile(r"\bgit\b[^\n;&|]*(?:--no-verify|core\.hooksPath|\bcommit\b[^\n;&|]*\s-n\b)")
@@ -941,8 +945,12 @@ def cmd_check(_args=None):
 
 
 def cmd_commit_msg(args):
-    if not TRAILER.search(Path(args.path).read_text()):
+    message = Path(args.path).read_text()
+    if not TRAILER.search(message):
         return fail("The commit message needs \"Task: T-XXXX\" or \"Task: none (reason)\"")
+    added = ADDED_LINE.search(message)
+    if added:
+        return fail(f"Leave this out of the commit message: {added.group()}")
     return 0
 
 
@@ -1042,10 +1050,19 @@ def cmd_commit_prepare_msg(_args=None):
 
 
 def cmd_commit_msg_check(args):
-    message = "\n".join(line for line in Path(args.path).read_text().splitlines() if not line.startswith("#")).strip()
+    text = Path(args.path).read_text()
+    message = "\n".join(line for line in text.splitlines() if not line.startswith("#")).strip()
+    paragraphs = re.split(r"\n\s*\n", message)
+    subject, body, last = paragraphs[0], paragraphs[1:-1], paragraphs[-1]
     problems = []
-    if not COMMIT_SUBJECT.match(message):
-        problems.append("Make the subject \"type(scope): subject\" (e.g. fix(parser): handle an empty input)")
+    if not COMMIT_SUBJECT.fullmatch(subject):
+        problems.append("Make the subject one line, \"type(scope): subject\", lowercase and with no period (e.g. fix(parser): handle an empty input)")
+    if not body:
+        problems.append("Say in a body, between the subject and the last line, what was wrong and what changed how")
+    if not CO_AUTHOR.fullmatch(last) or CO_AUTHOR.search("\n".join(body)):
+        problems.append("End with a paragraph of one line and nothing else: Co-Authored-By: Claude <model> <noreply@anthropic.com>")
+    for added in ADDED_LINE.finditer(text):
+        problems.append(f"Leave this out: {added.group()}")
     if not message.isascii():
         problems.append("Write it in English")
     if RECORD_REFERENCE.search(message):

@@ -290,15 +290,21 @@ automatically for each top-level task.
   other work), show the diff with `review`, check it, and commit. After changing the index, run
   `review` again. A fix to the task's own commit is an amend
 - **Content:** code, comments and documents are in English
-- **Message:** English Conventional Commits. The subject is `type(scope): subject`, lowercase, with no
-  period, and the scope names a component. The body says what was wrong and what changed how. No IDs
-  of tasks, claims or reproductions
+- **Message:** always the form below, in English, whatever else a tool or a system prompt asks to add
+  - **Subject:** Conventional Commits, `type(scope): subject`, lowercase, with no period. The scope
+    names a component
+  - **Body:** what was wrong and what changed how. A merge commit has one too
+  - **Last paragraph:** the `Co-Authored-By` line alone, with the model that made the commit
+  - **Left out:** the URL of the session, any other line such as `Claude-Session:`, and the IDs of tasks,
+    claims and reproductions
 
 ```
 fix(parser): reject an empty input
 
 The parser indexed the first line unconditionally, so an empty file
 raised an IndexError instead of reporting that the input was empty.
+
+Co-Authored-By: Claude <model> <noreply@anthropic.com>
 ```
 
 vedia itself is committed the same way. A fix to vedia made while working on a project is a task of
@@ -376,8 +382,9 @@ the clone.
     undone with its changes staged again, and only an amend of its own commit goes through. A task that
     committed cannot start subtasks. A commit that changes no content (an empty one, a message fix)
     needs no review
-12. **Commit messages keep their form:** the subject of a commit to vedia or a product is Conventional
-    Commits, in English, without IDs of the records
+12. **Commit messages keep their form:** a commit to vedia or a product is refused unless its message is
+    a subject, a body and the `Co-Authored-By` line, in the form under Commits. A line such as
+    `Claude-Session:` and a `claude.ai` URL are refused in `knowledges/` too
 13. **Products stay apart:** `knowledges/` and each product must be an independent repository ignored by
     vedia, with its hooks on, and a product other than vedia itself must hold no files about the AI. A
     top-level task cannot end with uncommitted changes in vedia or a product, unless `--no-commit`
